@@ -54,12 +54,8 @@ if (divineModule.indexOf("appendRecoveryRemovalEvents(state, recovered, original
     throw Error("Recovery removal event must be added before the recovered settings are encoded.");
 }
 if (!divineModule.includes("by: state.memberNumber") ||
-    !divineModule.includes('detail: (String(itemName) + "(Lucy's Console recovery)")')) {
-    // Whitespace in the detail expression is intentionally flexible below.
-    if (!divineModule.includes("by: state.memberNumber") ||
-        !divineModule.includes("Lucy's Console recovery")) {
-        throw Error("Recovery log must identify the wearer and the Lucy recovery reason.");
-    }
+    !divineModule.includes("Lucy's Console recovery")) {
+    throw Error("Recovery log must identify the wearer and the Lucy recovery reason.");
 }
 if (!divineModule.includes("Player.Appearance") || !divineModule.includes("Player.MemberNumber")) {
     throw Error("Divine recovery must be scoped to the logged-in player.");
