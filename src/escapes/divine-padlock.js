@@ -431,7 +431,13 @@
             const markedRemain = (Player.Appearance || []).some(item =>
                 item?.Property?.UltimatePadlock === true
             );
-            const clearGlobalStrict = remainingGroups.length === 0 && !markedRemain;
+            const unrecoveredBackupGroups = [...originalEvidence.byGroup.keys()]
+                .filter(group => !recovered.includes(group));
+            const clearGlobalStrict =
+                remainingGroups.length === 0 &&
+                !markedRemain &&
+                failed.length === 0 &&
+                unrecoveredBackupGroups.length === 0;
 
             if (clearGlobalStrict) {
                 for (const field of [
