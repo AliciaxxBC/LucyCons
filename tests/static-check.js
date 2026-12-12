@@ -1,5 +1,6 @@
 const fs = require("node:fs");
 const bundle = fs.readFileSync("dist/lucys-console.js", "utf8");
+const bookmarklet = fs.readFileSync("dist/lucy-console.bookmarklet.txt", "utf8").trim();
 
 const required = [
     "LC.recoverHeartLock",
@@ -18,7 +19,7 @@ const required = [
 ];
 
 for (const token of required) {
-    if (!bundle.includes(token)) throw Error("Missing: " + token);
+    if (!bundle.includes(token)) throw Error("Missing bundle token: " + token);
 }
 
 const startMarker = "/* ===== src/escapes/divine-padlock.js ===== */";
@@ -31,17 +32,31 @@ if (start < 0 || end <= start) {
 }
 
 const divineModule = bundle.slice(start, end);
-const forbidden = [
+for (const token of [
     "LZString.compressToBase64",
     "ServerPlayerExtensionSettingsSync",
     "released_invalid",
     "location.reload"
-];
-
-for (const token of forbidden) {
+]) {
     if (divineModule.includes(token)) {
         throw Error("Divine Padlock module must not contain save-mutation code: " + token);
     }
 }
 
-console.log("Static checks passed (" + required.length + " required tokens; Divine module is read-only).");
+for (const token of [
+    "javascript:",
+    "fetch(url,{cache:\"no-store\",mode:\"cors\"})",
+    "URL.createObjectURL",
+    "script.onerror",
+    "raw.githubusercontent.com/AliciaxxBC/LucyCons/main/dist/lucys-console.js"
+]) {
+    if (!bookmarklet.includes(token)) {
+        throw Error("Bookmarklet missing loader feature: " + token);
+    }
+}
+
+if (bookmarklet.length > 2000) {
+    throw Error("Bookmarklet is unexpectedly long: " + bookmarklet.length);
+}
+
+console.log("Static checks passed (" + required.length + " bundle tokens; Divine module read-only; bookmarklet loader validated).");

@@ -2,16 +2,20 @@
 
 Modular Bondage Club browser-console utility. The paste-ready build is `dist/lucys-console.js`; source modules are under `src/`.
 
-## Run
-Open `dist/lucys-console.js`, copy it, then paste into the developer console in a logged-in Bondage Club session. The draggable panel appears; press `?` for help.
+## Run with a bookmark
 
-A bookmarklet can load the latest `main` build on demand:
+1. Open Bondage Club in Chrome.
+2. Create any bookmark (for example, bookmark the current page).
+3. Edit that bookmark and replace its URL/address with the complete one-line bookmarklet from [dist/lucy-console.bookmarklet.txt](dist/lucy-console.bookmarklet.txt).
+4. Save the bookmark and click it while Bondage Club is open.
 
-```javascript
-javascript:(()=>{const s=document.createElement('script');s.src='https://raw.githubusercontent.com/AliciaxxBC/LucyCons/main/dist/lucys-console.js?'+Date.now();document.head.appendChild(s);})();
-```
+The loader fetches the latest public `main` bundle with cache disabled, validates that the expected Lucy build was returned, then injects it as a JavaScript Blob. It prevents duplicate loads and displays an error if fetching or execution fails.
 
-Create a browser bookmark and paste the complete line into its URL field. Open Bondage Club first, then click the bookmark.
+**Important:** Chrome may strip the `javascript:` prefix when pasting into a bookmark address field. Confirm that the saved URL still begins with `javascript:`. If Chrome removes it, edit the bookmark again and type the prefix manually before the remaining code.
+
+## Manual fallback
+
+Open [dist/lucys-console.js](dist/lucys-console.js), copy its contents, then paste into the developer console (F12) in a logged-in Bondage Club session. The draggable panel appears; press `?` for help.
 
 ## Commands
 - `/heartlock {body_part} {owner_id} {target_id}` — apply the original Heart Padlock operation.
@@ -29,7 +33,7 @@ The current Divine Padlock keeps a private runtime registry, restores edited sav
 For an actual release, use the Divine Padlock's own item-inspection/unlock interface and configured combination, or an authorised keyholder. The wearer's BC owner is the safety keyholder for the single-key configuration. Self-placed locks are only wearer-editable during the first five-minute setup window. A full-collar owner has the supported control to lift permanent strict mode.
 
 ## Layout
-`src/core` shared runtime and router; `src/escapes` one module per lock; `src/commands` general commands; `src/ui` menu; `scripts/build.js` concatenates in a fixed order; `dist` is the ready-to-run bundle; `docs` explains architecture and recovery; `tests` contains static checks.
+`src/core` shared runtime and router; `src/escapes` one module per lock; `src/commands` general commands; `src/ui` menu; `scripts/build.js` concatenates in a fixed order and generates the bookmarklet file; `dist` contains the ready-to-run bundle and bookmarklet; `docs` explains architecture and recovery; `tests` contains static checks.
 
 The menu owns presentation and forwards input to the command router. The router validates syntax and dispatches to the relevant lock module. Modules register their methods on `window.LucyConsole`; the build script combines them into one pasteable bundle, so there is no runtime network dependency between modules.
 
