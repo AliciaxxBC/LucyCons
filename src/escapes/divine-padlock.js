@@ -41,7 +41,7 @@
             throw Error(
                 "Divine Padlock is still loaded in this tab. Disable its separate userscript " +
                 "or FUSAM entry, reload Bondage Club, then run Lucy's Console again. " +
-                "This recovery intentionally refuses to fight an active lock listener."
+                "This operation intentionally refuses to fight an active lock listener."
             );
         }
     }
@@ -771,12 +771,128 @@
         }
     };
 
-    // Log editing is intentionally separate so the original audit trail is preserved.
-    LC.clearDivineLog = function () {
-        const message =
-            "Log clearing is disabled: Lucy's recovery preserves the original Divine Padlock audit trail.";
-        console.warn("[Lucy's Console] " + message);
-        LC.report(false);
-        setRecoveryStatus("log editing disabled — audit trail preserved");
+    const LOG_DURATION_UNITS = Object.freeze({
+        s: 1_000,
+        m: 60_000,
+        h: 60 * 60_000,
+        d: 24 * 60 * 60_000,
+        w: 7 * 24 * 60 * 60_000
+    });
+
+    function parseLogClearDuration(value) {
+        if (value === undefined) return null;
+        const match = /^([1-9][0-9]*)([smhdw])$/i.exec(String(value).trim());
+        if (!match) {
+            throw Error(
+                "Invalid log-clear time. Use a positive duration such as 30m, 12h, 1d or 1w. " +
+                "Omit the time to clear the entire log."
+            );
+        }
+        const amount = Number(match[1]);
+        const unit = match[2].toLowerCase();
+        const durationMs = amount * LOG_DURATION_UNITS[unit];
+        if (!Number.isSafeInteger(durationMs) || durationMs <= 0) {
+            throw Error("That log-clear duration is too large or invalid.");
+        }
+        return { label: String(amount) + unit, durationMs };
+    }
+
+    // Clear only the wearer's stored event log. Divine Padlock must be disabled:
+    // its active anti-cheat watcher restores externally edited save data.
+    LC.clearDivineLog = function (durationInput) {
+        const duration = parseLogClearDuration(durationInput);
+        assertDivinePadlockDisabled();
+
+        const state = readOwnRecoveryData();
+        const log = state.padlock.log === undefined ? [] : state.padlock.log;
+        if (!Array.isArray(log)) {
+            throw Error("The saved Divine Padlock event log is malformed. Nothing was changed.");
+        }
+
+        const now =
+            typeof CurrentTime === "number" && Number.isFinite(CurrentTime) && CurrentTime > 0
+                ? CurrentTime
+                : Date.now();
+        const cutoff = duration ? now - duration.durationMs : null;
+        const remaining = duration
+            ? log.filter(event =>
+                !Number.isFinite(event?.t) || event.t < cutoff || event.t > now
+            )
+            : [];
+        const removedCount = log.length - remaining.length;
+
+        if (removedCount === 0) {
+            const scope = duration ? "from the last " + duration.label : "in the log";
+            console.info("[Lucy's Console] No Divine Padlock log entries found " + scope + ".");
+            LC.report(true);
+            setRecoveryStatus("no matching log entries — nothing to clear");
+            return;
+        }
+
+        if (typeof ServerPlayerExtensionSettingsSync !== "function") {
+            throw Error("ServerPlayerExtensionSettingsSync is unavailable. Nothing was changed.");
+        }
+
+        const backupKey =
+            "lucyDivineLogClearBackup." + state.memberNumber + "." + Date.now();
+        try {
+            localStorage.setItem(backupKey, JSON.stringify({
+                createdAt: new Date().toISOString(),
+                memberNumber: state.memberNumber,
+                mode: duration ? duration.label : "all",
+                durationMs: duration?.durationMs ?? null,
+                cutoff,
+                now,
+                removedEvents: removedCount,
+                originalEventCount: log.length,
+                extensionSettingsRaw: state.raw
+            }));
+        } catch (error) {
+            throw Error("Could not back up the original Divine Padlock log. Nothing was changed: " + error.message);
+        }
+
+        state.padlock.log = remaining;
+        let updatedRaw;
+        try {
+            updatedRaw = LZString.compressToBase64(JSON.stringify(state.saved));
+            const verificationText = updatedRaw ? LZString.decompressFromBase64(updatedRaw) : null;
+            const verification = verificationText ? JSON.parse(verificationText) : null;
+            const verifiedLog = verification?.padlock?.log;
+            if (!Array.isArray(verifiedLog) ||
+                JSON.stringify(verifiedLog) !== JSON.stringify(remaining)) {
+                throw Error("The updated event log did not match the requested clear operation.");
+            }
+        } catch (error) {
+            throw Error(
+                "Could not encode or verify the cleared Divine Padlock log. " +
+                "The original saved settings remain unchanged: " + error.message
+            );
+        }
+
+        Player.ExtensionSettings[STORAGE_KEY] = updatedRaw;
+        try {
+            ServerPlayerExtensionSettingsSync(STORAGE_KEY);
+        } catch (error) {
+            Player.ExtensionSettings[STORAGE_KEY] = state.raw;
+            throw Error("Log-clear sync failed; the original local settings were restored: " + error.message);
+        }
+
+        console.group("[Lucy's Console] Divine Padlock log clear");
+        console.log("Player member number:", state.memberNumber);
+        console.log("Scope:", duration ? "last " + duration.label : "entire log");
+        console.log("Entries cleared:", removedCount);
+        console.log("Entries retained:", remaining.length);
+        if (duration) {
+            console.log("Cutoff:", new Date(cutoff).toISOString());
+            console.log("Un-timestamped and future-dated entries were retained.");
+        }
+        console.log("Backup:", "localStorage." + backupKey);
+        console.groupEnd();
+
+        LC.report(true);
+        setRecoveryStatus(
+            "cleared " + removedCount + " Divine Padlock log entries — refreshing to sync"
+        );
+        setTimeout(() => location.reload(), 1600);
     };
 })(window.LucysConsole);
