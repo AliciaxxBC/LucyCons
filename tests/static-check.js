@@ -40,7 +40,9 @@ for (const token of [
     'kind: "released_invalid"', "appendRecoveryRemovalEvents",
     "Lucy's Console recovery", "EVENT_LOG_MAX = 60",
     "findPriorRecoveryGroups", "releasedByGroup",
-    "lucyDivineRecoveryLogRepairBackup", "REMOVAL_EVENT_KINDS"
+    "lucyDivineRecoveryLogRepairBackup", "REMOVAL_EVENT_KINDS",
+    "LEGACY_RECOVERY_DETAIL_SUFFIX", "normalizeLegacyRecoveryDetails",
+    "detail: String(itemName).slice(0, 80)", "lucyDivineRecoveryLogFormatBackup"
 ]) {
     if (!divineModule.includes(token)) {
         throw Error("Divine recovery is missing safety/recovery token: " + token);
@@ -57,8 +59,11 @@ if (normalReleaseLogIndex < 0 || normalReleaseLogIndex > normalReleaseEncodeInde
     throw Error("Recovery removal event must be added before the recovered settings are encoded.");
 }
 if (!divineModule.includes("by: state.memberNumber") ||
-    !divineModule.includes("Lucy's Console recovery")) {
-    throw Error("Recovery log must identify the wearer and the Lucy recovery reason.");
+    !divineModule.includes("detail: String(itemName).slice(0, 80)")) {
+    throw Error("Recovery log must use the wearer's identity and plain item-name detail.");
+}
+if (divineModule.includes('detail: (String(itemName) + " (Lucy')) {
+    throw Error("Recovery events must not append a Lucy-specific suffix to the item detail.");
 }
 if (divineModule.indexOf("findPriorRecoveryGroups(state, originalEvidence, wantedGroup)") >
     divineModule.indexOf("verified clean: no registered lock groups")) {
@@ -82,4 +87,4 @@ if (bookmarklet.length > 3000) throw Error("Bookmarklet is unexpectedly long: " 
 new Function(bundle);
 new Function(bookmarklet.slice("javascript:".length));
 
-console.log("Static checks passed (self-only Divine recovery, backup/sync/verification, recognised recovery log for keyholder alerts, bundle and bookmarklet).");
+console.log("Static checks passed (self-only Divine recovery, normal-format removal log, legacy log migration, keyholder alert handling, bundle and bookmarklet).");
