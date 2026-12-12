@@ -457,6 +457,33 @@ LC.applyHeartLock = function(parts) {
     const REMOVAL_EVENT_KINDS = new Set([
         "unlocked_key", "unlocked_combination", "unlocked_timer", "released_invalid"
     ]);
+
+    // Older Lucy builds appended this text to event details. Remove it from
+    // this wearer's own release events so the log uses Divine Padlock's normal
+    // "Released (invalid base lock) · Group · Actor · Item" presentation.
+    const LEGACY_RECOVERY_DETAIL_SUFFIX = " (Lucy's Console recovery)";
+
+    function normalizeLegacyRecoveryDetails(state) {
+        const log = state.padlock.log === undefined ? [] : state.padlock.log;
+        if (!Array.isArray(log)) {
+            throw Error("The saved Divine Padlock event log is malformed. Nothing was changed.");
+        }
+
+        let normalized = 0;
+        for (const event of log) {
+            if (event?.kind !== "released_invalid" ||
+                event.by !== state.memberNumber ||
+                typeof event.detail !== "string" ||
+                !event.detail.endsWith(LEGACY_RECOVERY_DETAIL_SUFFIX)) continue;
+
+            event.detail = event.detail
+                .slice(0, -LEGACY_RECOVERY_DETAIL_SUFFIX.length)
+                .slice(0, 80);
+            normalized++;
+        }
+        state.padlock.log = log;
+        return normalized;
+    }
     const KEPT_EVENT_KINDS = new Set([
         "unlocked_key", "unlocked_combination", "unlocked_timer", "released_invalid",
         "locked", "strict_enabled", "strict_disabled", "strict_permanent",
@@ -494,7 +521,7 @@ LC.applyHeartLock = function(parts) {
                 kind: "released_invalid",
                 group,
                 by: state.memberNumber,
-                detail: (String(itemName) + " (Lucy's Console recovery)").slice(0, 80)
+                detail: String(itemName).slice(0, 80)
             });
 
             // Match Divine Padlock 1.26's event-log retention: routine entries
@@ -589,14 +616,16 @@ LC.applyHeartLock = function(parts) {
                     const verificationText = updatedRaw ? LZString.decompressFromBase64(updatedRaw) : null;
                     const verification = verificationText ? JSON.parse(verificationText) : null;
                     const verifiedLog = verification?.padlock?.log;
-                    const verified = Array.isArray(verifiedLog) && priorRecoveryGroups.every(group =>
-                        verifiedLog.some(event =>
+                    const verified = Array.isArray(verifiedLog) && priorRecoveryGroups.every(group => {
+                        const expectedItemName = originalEvidence.releasedByGroup.get(group)?.itemName;
+                        const expectedDetail = String(expectedItemName || group).slice(0, 80);
+                        return verifiedLog.some(event =>
                             event?.group === group &&
                             event.kind === "released_invalid" &&
                             event.by === state.memberNumber &&
-                            String(event.detail || "").includes("Lucy's Console recovery")
-                        )
-                    );
+                            event.detail === expectedDetail
+                        );
+                    });
                     if (!verified) throw Error("The repaired recovery log failed verification.");
                 } catch (error) {
                     throw Error("Could not encode or verify the repaired recovery log. Original settings remain unchanged: " + error.message);
@@ -615,6 +644,60 @@ LC.applyHeartLock = function(parts) {
                 console.info("Backup:", "localStorage." + repairBackupKey);
                 LC.report(true);
                 setRecoveryStatus("previous Lucy recovery records repaired — refreshing to sync the log");
+                setTimeout(() => location.reload(), 1600);
+                return;
+            }
+
+            const normalizedLegacyEvents = normalizeLegacyRecoveryDetails(state);
+            if (normalizedLegacyEvents > 0) {
+                if (typeof ServerPlayerExtensionSettingsSync !== "function") {
+                    throw Error("ServerPlayerExtensionSettingsSync is unavailable. Nothing was changed.");
+                }
+
+                const formatBackupKey =
+                    "lucyDivineRecoveryLogFormatBackup." + state.memberNumber + "." + Date.now();
+                try {
+                    localStorage.setItem(formatBackupKey, JSON.stringify({
+                        createdAt: new Date().toISOString(),
+                        memberNumber: state.memberNumber,
+                        extensionSettingsRaw: state.raw,
+                        normalizedEvents: normalizedLegacyEvents
+                    }));
+                } catch (error) {
+                    throw Error("Could not back up the current Divine Padlock log. Nothing was changed: " + error.message);
+                }
+
+                let updatedRaw;
+                try {
+                    updatedRaw = LZString.compressToBase64(JSON.stringify(state.saved));
+                    const verificationText = updatedRaw ? LZString.decompressFromBase64(updatedRaw) : null;
+                    const verification = verificationText ? JSON.parse(verificationText) : null;
+                    const verifiedLog = verification?.padlock?.log;
+                    const hasLegacySuffix = Array.isArray(verifiedLog) && verifiedLog.some(event =>
+                        event?.kind === "released_invalid" &&
+                        event.by === state.memberNumber &&
+                        typeof event.detail === "string" &&
+                        event.detail.endsWith(LEGACY_RECOVERY_DETAIL_SUFFIX)
+                    );
+                    if (!Array.isArray(verifiedLog) || hasLegacySuffix) {
+                        throw Error("The normal-format recovery log failed verification.");
+                    }
+                } catch (error) {
+                    throw Error("Could not encode or verify the normal-format recovery log. Original settings remain unchanged: " + error.message);
+                }
+
+                Player.ExtensionSettings[STORAGE_KEY] = updatedRaw;
+                try {
+                    ServerPlayerExtensionSettingsSync(STORAGE_KEY);
+                } catch (error) {
+                    Player.ExtensionSettings[STORAGE_KEY] = state.raw;
+                    throw Error("Log format sync failed; original local settings restored: " + error.message);
+                }
+
+                console.info("[Lucy's Console] Normalised previous recovery log entries:", normalizedLegacyEvents);
+                console.info("Backup:", "localStorage." + formatBackupKey);
+                LC.report(true);
+                setRecoveryStatus("recovery log updated to normal Divine Padlock format — refreshing");
                 setTimeout(() => location.reload(), 1600);
                 return;
             }
