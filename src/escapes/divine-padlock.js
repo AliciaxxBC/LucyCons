@@ -182,7 +182,12 @@
                 selectedTime = timestamp;
             }
 
-            if (!selected) return { key: null, byGroup: new Map() };
+            if (!selected) return {
+                key: null,
+                byGroup: new Map(),
+                releasedByGroup: new Map(),
+                backupTimestamp: null
+            };
 
             const decoded = LZString.decompressFromBase64(selected.value.extensionSettingsRaw);
             const original = decoded ? JSON.parse(decoded) : null;
@@ -192,6 +197,7 @@
             }
 
             const byGroup = new Map();
+            const releasedByGroup = new Map();
             for (const oldItem of selected.value.appearance) {
                 const group = oldItem?.group;
                 const name = oldItem?.name;
@@ -220,10 +226,19 @@
                         itemName: name,
                         lockedBy: currentProperty.LockedBy ?? null
                     });
+                } else if (currentProperty.LockedBy === undefined ||
+                    currentProperty.LockedBy === null) {
+                    // The same item is still worn, but its Divine marker and
+                    // base-lock attribution have already been cleared. Keep
+                    // this separate from active lock evidence for log repair.
+                    releasedByGroup.set(group, {
+                        itemName: name,
+                        backupTimestamp: selectedTime
+                    });
                 }
             }
 
-            return { key: selected.key, byGroup };
+            return { key: selected.key, byGroup, releasedByGroup, backupTimestamp: selectedTime };
         } catch (error) {
             throw Error(
                 "The original recovery backup could not be checked safely: " + error.message +
@@ -237,6 +252,9 @@
     // "released_invalid" is an existing removal kind; the detail makes the
     // wearer-initiated Lucy recovery explicit rather than pretending a key was used.
     const EVENT_LOG_MAX = 60;
+    const REMOVAL_EVENT_KINDS = new Set([
+        "unlocked_key", "unlocked_combination", "unlocked_timer", "released_invalid"
+    ]);
     const KEPT_EVENT_KINDS = new Set([
         "unlocked_key", "unlocked_combination", "unlocked_timer", "released_invalid",
         "locked", "strict_enabled", "strict_disabled", "strict_permanent",
@@ -289,6 +307,33 @@
         return groups.length;
     }
 
+    // Repair a prior Lucy recovery only when its original backup proves the
+    // exact item/group, the same item is still worn and now unlocked, its registry
+    // entry is absent, and no recognised removal event was recorded after the backup.
+    function findPriorRecoveryGroups(state, originalEvidence, wantedGroup) {
+        const log = Array.isArray(state.padlock.log) ? state.padlock.log : [];
+        return [...(originalEvidence.releasedByGroup || new Map())]
+            .filter(([group, evidence]) => {
+                if (wantedGroup && LC.convertGroup(group) !== wantedGroup) return false;
+                if (Object.prototype.hasOwnProperty.call(state.locks, group)) return false;
+
+                const item = appearanceItemForGroup(group);
+                if (!item || item.Asset?.Name !== evidence.itemName) return false;
+                const property = item.Property || {};
+                if (property.UltimatePadlock === true ||
+                    (property.LockedBy !== undefined && property.LockedBy !== null)) return false;
+
+                const alreadyRecorded = log.some(event =>
+                    event?.group === group &&
+                    REMOVAL_EVENT_KINDS.has(event.kind) &&
+                    Number.isFinite(event.t) &&
+                    event.t >= evidence.backupTimestamp
+                );
+                return !alreadyRecorded;
+            })
+            .map(([group]) => group);
+    }
+
     // Emergency recovery applies only to Player. It must be run after Divine Padlock
     // has been disabled and the tab reloaded, so its private hooks/watchers are absent.
     // It unlocks identified Divine Padlock items but deliberately leaves the restraints worn.
@@ -316,6 +361,62 @@
             state.strictLockedBy !== null || state.strictBy !== null || state.permanentMark;
 
         if (groups.length === 0 && !hasStrictState) {
+            const priorRecoveryGroups = findPriorRecoveryGroups(state, originalEvidence, wantedGroup);
+            if (priorRecoveryGroups.length > 0) {
+                if (typeof ServerPlayerExtensionSettingsSync !== "function") {
+                    throw Error("ServerPlayerExtensionSettingsSync is unavailable. Nothing was changed.");
+                }
+
+                const repairBackupKey =
+                    "lucyDivineRecoveryLogRepairBackup." + state.memberNumber + "." + Date.now();
+                try {
+                    localStorage.setItem(repairBackupKey, JSON.stringify({
+                        createdAt: new Date().toISOString(),
+                        memberNumber: state.memberNumber,
+                        extensionSettingsRaw: state.raw,
+                        groups: priorRecoveryGroups
+                    }));
+                } catch (error) {
+                    throw Error("Could not back up the current Divine Padlock log. Nothing was changed: " + error.message);
+                }
+
+                const recoveryLogEntries = appendRecoveryRemovalEvents(state, priorRecoveryGroups, originalEvidence);
+                let updatedRaw;
+                try {
+                    updatedRaw = LZString.compressToBase64(JSON.stringify(state.saved));
+                    const verificationText = updatedRaw ? LZString.decompressFromBase64(updatedRaw) : null;
+                    const verification = verificationText ? JSON.parse(verificationText) : null;
+                    const verifiedLog = verification?.padlock?.log;
+                    const verified = Array.isArray(verifiedLog) && priorRecoveryGroups.every(group =>
+                        verifiedLog.some(event =>
+                            event?.group === group &&
+                            event.kind === "released_invalid" &&
+                            event.by === state.memberNumber &&
+                            String(event.detail || "").includes("Lucy's Console recovery")
+                        )
+                    );
+                    if (!verified) throw Error("The repaired recovery log failed verification.");
+                } catch (error) {
+                    throw Error("Could not encode or verify the repaired recovery log. Original settings remain unchanged: " + error.message);
+                }
+
+                Player.ExtensionSettings[STORAGE_KEY] = updatedRaw;
+                try {
+                    ServerPlayerExtensionSettingsSync(STORAGE_KEY);
+                } catch (error) {
+                    Player.ExtensionSettings[STORAGE_KEY] = state.raw;
+                    throw Error("Log repair sync failed; original local settings restored: " + error.message);
+                }
+
+                console.info("[Lucy's Console] Repaired missing keyholder-facing recovery records:", priorRecoveryGroups);
+                console.info("Recognised recovery events recorded:", recoveryLogEntries);
+                console.info("Backup:", "localStorage." + repairBackupKey);
+                LC.report(true);
+                setRecoveryStatus("previous Lucy recovery records repaired — refreshing to sync the log");
+                setTimeout(() => location.reload(), 1600);
+                return;
+            }
+
             console.info(
                 "[Lucy's Console] Divine Padlock recovery verified clean: no registered lock groups, " +
                 "strict flags or permanent-strict marker remain."
