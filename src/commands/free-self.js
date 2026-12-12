@@ -47,4 +47,4 @@
         console.log("Done. Removed", removed, "items.");
         LC.report(true);
     };
-})(window.LucyConsole);
+})(window.LucysConsole);
