@@ -37,9 +37,9 @@ for (const token of ["LZString.compressToBase64", "ServerPlayerExtensionSettings
 }
 
 for (const token of [
-    "javascript:", "fetch(url,{cache:\\"no-store\\",mode:\\"cors\\"})",
+    "javascript:", "fetch(url,{cache:\"no-store\",mode:\"cors\"})",
     "URL.createObjectURL", "__LUCY_CONSOLE_MENU_ERROR__",
-    "window.addEventListener(\\"error\\",onRuntimeError,true)",
+    "window.addEventListener(\"error\",onRuntimeError,true)",
     "raw.githubusercontent.com/AliciaxxBC/LucyCons/main/dist/lucys-console.js"
 ]) {
     if (!bookmarklet.includes(token)) throw Error("Bookmarklet missing diagnostic feature: " + token);
