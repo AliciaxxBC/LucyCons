@@ -22,6 +22,20 @@ The recovery preserves earlier audit entries and appends a truthful `released_in
 
 Testing boundary: static checks can validate command wiring, syntax and safety guards. They cannot reproduce a live account, server validation, other installed mods, or the user's specific lock configuration. Do not describe the release as server-verified until the post-reload verification succeeds on a live account.
 
+## Divine Padlock event-log clearing
+
+Commands:
+
+- `/divinepadlock log clear` removes every event in the wearer's log.
+- `/divinepadlock log clear 1d` removes only events from the previous 24 hours.
+- Units are `s` (seconds), `m` (minutes), `h` (hours), `d` (24-hour days) and `w` (7-day weeks), with a positive integer amount.
+
+This operation requires Divine Padlock to be disabled and the Bondage Club tab reloaded first. The addon keeps its own in-memory storage and an anti-cheat watcher restores external edits to the compressed save while active; attempting to edit around that watcher would be unreliable. Lucy checks the ModSDK registry and stops if Divine Padlock is still loaded.
+
+Lucy uses the same millisecond epoch timestamps as Divine Padlock events. For a duration, it removes entries with timestamps between the cutoff (inclusive) and the current time (inclusive). Older entries, future-dated entries and entries without a valid numeric timestamp remain. Omitting the duration clears the whole event array.
+
+Before writing, Lucy stores the exact original compressed `ULTIMATE_PADLOCK` value under a unique `localStorage.lucyDivineLogClearBackup.*` key. It verifies the compressed replacement by decoding it and comparing the resulting log, writes only the log array, submits `ServerPlayerExtensionSettingsSync("ULTIMATE_PADLOCK")`, and reloads. If backup, validation, compression or the synchronous sync call fails, it stops and restores the original local value where applicable. Server acceptance still needs to be checked after reload; the static tests do not emulate the account server.
+
 ## DOGS
 Validates compressed DOGS settings and backs up the exact original to localStorage.lucyDogsRecoveryBackup. Candidate groups come from deviousPadlock.itemGroups and DOGS-marked worn items. It only clears a worn item's vanilla lock attribution when identified by DOGS marker plus a known DOGS base lock, or matching saved item name plus DOGS base lock. It removes recovered references from itemGroups and synced, preserving profiles and unrelated settings.
 
