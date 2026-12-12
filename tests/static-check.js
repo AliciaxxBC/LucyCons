@@ -51,8 +51,9 @@ for (const token of ["callOriginal(", "ChatRoomCharacter[", "targetMemberNumber"
         throw Error("Divine recovery contains a forbidden audit/remote-target path: " + token);
     }
 }
-if (divineModule.indexOf("appendRecoveryRemovalEvents(state, recovered, originalEvidence)") >
-    divineModule.indexOf("LZString.compressToBase64(JSON.stringify(state.saved))")) {
+const normalReleaseLogIndex = divineModule.indexOf("appendRecoveryRemovalEvents(state, recovered, originalEvidence)");
+const normalReleaseEncodeIndex = divineModule.lastIndexOf("LZString.compressToBase64(JSON.stringify(state.saved))");
+if (normalReleaseLogIndex < 0 || normalReleaseLogIndex > normalReleaseEncodeIndex) {
     throw Error("Recovery removal event must be added before the recovered settings are encoded.");
 }
 if (!divineModule.includes("by: state.memberNumber") ||
