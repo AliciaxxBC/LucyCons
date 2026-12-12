@@ -300,6 +300,9 @@ LC.applyHeartLock = function(parts) {
         if (padlock.synced !== undefined && !Array.isArray(padlock.synced)) {
             throw Error("The saved synced-lock registry is malformed. Nothing was changed.");
         }
+        if (padlock.log !== undefined && !Array.isArray(padlock.log)) {
+            throw Error("The saved Divine Padlock event log is malformed. Nothing was changed.");
+        }
 
         return {
             memberNumber: Player.MemberNumber,
@@ -429,6 +432,63 @@ LC.applyHeartLock = function(parts) {
                 ". Nothing was changed."
             );
         }
+    }
+
+    // Divine Padlock's keyholder client suppresses its missing-lock warning only
+    // when the wearer's log contains a recognised removal event for that group.
+    // "released_invalid" is an existing removal kind; the detail makes the
+    // wearer-initiated Lucy recovery explicit rather than pretending a key was used.
+    const EVENT_LOG_MAX = 60;
+    const KEPT_EVENT_KINDS = new Set([
+        "unlocked_key", "unlocked_combination", "unlocked_timer", "released_invalid",
+        "locked", "strict_enabled", "strict_disabled", "strict_permanent",
+        "strict_unpermanent", "collar_lock_on", "collar_lock_off",
+        "strict_locked", "strict_unlocked", "safeword_undone"
+    ]);
+
+    function appendRecoveryRemovalEvents(state, groups, originalEvidence) {
+        const log = state.padlock.log === undefined ? [] : state.padlock.log;
+        if (!Array.isArray(log)) {
+            throw Error("The saved Divine Padlock event log is malformed. Recovery stopped before saving.");
+        }
+
+        const systemTime =
+            typeof CurrentTime === "number" && Number.isFinite(CurrentTime) && CurrentTime > 0
+                ? CurrentTime
+                : Date.now();
+        const latestLogTime = log.reduce((latest, event) =>
+            Number.isFinite(event?.t) ? Math.max(latest, event.t) : latest, 0);
+        const timestamp = Math.max(systemTime, latestLogTime);
+
+        for (const group of groups) {
+            if (typeof group !== "string" || !/^Item[A-Za-z0-9]{1,40}$/.test(group)) {
+                throw Error("A recovered Divine Padlock group is invalid; no recovery event was written.");
+            }
+
+            const itemName =
+                state.locks[group]?.item?.name ||
+                originalEvidence.byGroup.get(group)?.itemName ||
+                appearanceItemForGroup(group)?.Asset?.Name ||
+                group;
+
+            log.push({
+                t: timestamp,
+                kind: "released_invalid",
+                group,
+                by: state.memberNumber,
+                detail: (String(itemName) + " (Lucy's Console recovery)").slice(0, 80)
+            });
+
+            // Match Divine Padlock 1.26's event-log retention: routine entries
+            // are evicted first, while removal and strict-state events are kept.
+            while (log.length > EVENT_LOG_MAX) {
+                const routineIndex = log.findIndex(event => !KEPT_EVENT_KINDS.has(event?.kind));
+                log.splice(routineIndex < 0 ? 0 : routineIndex, 1);
+            }
+        }
+
+        state.padlock.log = log;
+        return groups.length;
     }
 
     // Emergency recovery applies only to Player. It must be run after Divine Padlock
@@ -666,6 +726,7 @@ LC.applyHeartLock = function(parts) {
                 return;
             }
 
+            const recoveryLogEntries = appendRecoveryRemovalEvents(state, recovered, originalEvidence);
             const updatedRaw = LZString.compressToBase64(JSON.stringify(state.saved));
             if (typeof updatedRaw !== "string" || !updatedRaw) {
                 throw Error("The recovered settings could not be encoded.");
@@ -698,6 +759,7 @@ LC.applyHeartLock = function(parts) {
             console.log("Recovered groups:", recovered);
             console.log("Remaining registered groups:", remainingGroups);
             console.log("Global strict state cleared:", clearGlobalStrict);
+            console.log("Recognised recovery events recorded:", recoveryLogEntries);
             console.log("Permanent strict shared marker cleared:", clearGlobalStrict && markerPresent);
             console.log("Backup:", "localStorage." + backupKey);
             console.log("Original verification backup:", originalEvidence.key || "(none found)");
