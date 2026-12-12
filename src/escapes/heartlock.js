@@ -193,4 +193,4 @@ LC.applyHeartLock = function(parts) {
 
             LC.report(true);
 };
-})(window.LucyConsole);
+})(window.LucysConsole);
