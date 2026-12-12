@@ -33,7 +33,7 @@ if (start < 0 || end <= start) throw Error("Could not isolate Divine Padlock mod
 const divineModule = bundle.slice(start, end);
 for (const token of [
     "window.bcModSdk", "getModsInfo", "Disable its separate userscript",
-    "localStorage.setItem", "lucyDivineRecoveryBackup",
+    "localStorage.setItem", "lucyDivineRecoveryBackup", "findOriginalRecoveryEvidence",
     "LZString.compressToBase64", "ServerPlayerExtensionSettingsSync",
     "OnlineSharedSettings", "InventoryUnlock", "ServerPlayerAppearanceSync",
     "ChatRoomCharacterUpdate", "location.reload"

@@ -357,6 +357,80 @@ LC.applyHeartLock = function(parts) {
         ServerPlayerAppearanceSync();
     }
 
+    // Keep using the first backup as the source of truth across repeated retries.
+    // Later attempts may have already removed the saved registry and item marker.
+    function findOriginalRecoveryEvidence(memberNumber) {
+        const prefix = BACKUP_PREFIX + "." + memberNumber + ".";
+        let selected = null;
+        let selectedTime = Number.POSITIVE_INFINITY;
+
+        try {
+            for (let index = 0; index < localStorage.length; index++) {
+                const key = localStorage.key(index);
+                if (!key || !key.startsWith(prefix)) continue;
+                const timestamp = Number(key.slice(prefix.length));
+                if (!Number.isFinite(timestamp) || timestamp >= selectedTime) continue;
+
+                const value = JSON.parse(localStorage.getItem(key));
+                if (value?.memberNumber !== memberNumber ||
+                    typeof value.extensionSettingsRaw !== "string" ||
+                    !Array.isArray(value.appearance)) {
+                    throw Error("A prior recovery backup is incomplete.");
+                }
+                selected = { key, value };
+                selectedTime = timestamp;
+            }
+
+            if (!selected) return { key: null, byGroup: new Map() };
+
+            const decoded = LZString.decompressFromBase64(selected.value.extensionSettingsRaw);
+            const original = decoded ? JSON.parse(decoded) : null;
+            const originalLocks = original?.padlock?.locks ?? {};
+            if (!isRecord(originalLocks)) {
+                throw Error("The first recovery backup contains a malformed lock registry.");
+            }
+
+            const byGroup = new Map();
+            for (const oldItem of selected.value.appearance) {
+                const group = oldItem?.group;
+                const name = oldItem?.name;
+                if (typeof group !== "string" || typeof name !== "string") continue;
+
+                const oldProperty = oldItem.property || {};
+                const oldEntry = originalLocks[group];
+                const wasMarked = oldProperty.UltimatePadlock === true;
+                const wasSavedLock = oldEntry?.item?.name === name &&
+                    BASE_LOCKS.has(oldProperty.LockedBy);
+                if (!wasMarked && !wasSavedLock) continue;
+
+                const current = appearanceItemForGroup(group);
+                if (!current || current.Asset?.Name !== name) continue;
+
+                const currentProperty = current.Property || {};
+                const stillMarked = currentProperty.UltimatePadlock === true;
+                const sameOriginalBaseLock =
+                    BASE_LOCKS.has(currentProperty.LockedBy) &&
+                    currentProperty.LockedBy === oldProperty.LockedBy &&
+                    (oldProperty.LockMemberNumber === undefined ||
+                        currentProperty.LockMemberNumber === oldProperty.LockMemberNumber);
+
+                if (stillMarked || sameOriginalBaseLock) {
+                    byGroup.set(group, {
+                        itemName: name,
+                        lockedBy: currentProperty.LockedBy ?? null
+                    });
+                }
+            }
+
+            return { key: selected.key, byGroup };
+        } catch (error) {
+            throw Error(
+                "The original recovery backup could not be checked safely: " + error.message +
+                ". Nothing was changed."
+            );
+        }
+    }
+
     // Emergency recovery applies only to Player. It must be run after Divine Padlock
     // has been disabled and the tab reloaded, so its private hooks/watchers are absent.
     // It unlocks identified Divine Padlock items but deliberately leaves the restraints worn.
@@ -370,7 +444,12 @@ LC.applyHeartLock = function(parts) {
             .map(item => item.Asset?.Group?.Name)
             .filter(Boolean);
 
-        const candidates = new Set([...Object.keys(state.locks), ...markedGroups]);
+        const originalEvidence = findOriginalRecoveryEvidence(state.memberNumber);
+        const candidates = new Set([
+            ...Object.keys(state.locks),
+            ...markedGroups,
+            ...originalEvidence.byGroup.keys()
+        ]);
         const groups = [...candidates].filter(group =>
             !wantedGroup || LC.convertGroup(group) === wantedGroup
         );
@@ -410,7 +489,10 @@ LC.applyHeartLock = function(parts) {
                 item.Asset?.Name === savedName &&
                 BASE_LOCKS.has(property.LockedBy);
 
-            if (!marked && !matchesSavedLock) {
+            const backupIdentified = originalEvidence.byGroup.has(group) &&
+                originalEvidence.byGroup.get(group).itemName === item.Asset?.Name;
+
+            if (!marked && !matchesSavedLock && !backupIdentified) {
                 skipped.push({
                     group,
                     item: item.Asset?.Name ?? "(unknown item)",
@@ -419,7 +501,7 @@ LC.applyHeartLock = function(parts) {
                 continue;
             }
 
-            plan.push({ group, item, marked, matchesSavedLock });
+            plan.push({ group, item, marked, matchesSavedLock, backupIdentified });
         }
 
         const sharedSettings = Player.OnlineSharedSettings;
@@ -502,7 +584,7 @@ LC.applyHeartLock = function(parts) {
                     continue;
                 }
 
-                if (entry.marked || entry.matchesSavedLock) {
+                if (entry.marked || entry.matchesSavedLock || entry.backupIdentified) {
                     if (item.Property) {
                         delete item.Property.LockedBy;
                         delete item.Property.LockMemberNumber;
@@ -612,6 +694,7 @@ LC.applyHeartLock = function(parts) {
             console.log("Global strict state cleared:", clearGlobalStrict);
             console.log("Permanent strict shared marker cleared:", clearGlobalStrict && markerPresent);
             console.log("Backup:", "localStorage." + backupKey);
+            console.log("Original verification backup:", originalEvidence.key || "(none found)");
             if (skipped.length) console.table(skipped);
             if (failed.length) console.table(failed);
             console.info(
