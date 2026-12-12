@@ -214,4 +214,4 @@
         LC.report(failedGroups.length === 0);
         location.reload();
     };
-})(window.LucyConsole);
+})(window.LucysConsole);
