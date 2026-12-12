@@ -205,22 +205,68 @@ LC.applyHeartLock = function(parts) {
 
     const STORAGE_KEY = "ULTIMATE_PADLOCK";
     const PERMANENT_STRICT_MARK_KEY = "UltimatePadlockStrict";
+    const BACKUP_PREFIX = "lucyDivineRecoveryBackup";
+    const BASE_LOCKS = new Set(["ExclusivePadlock", "LoversPadlock", "OwnerPadlock"]);
 
     const isRecord = value =>
         value !== null && typeof value === "object" && !Array.isArray(value);
 
-    function readOwnDivineState() {
+    function cloneJSON(value) {
+        return value === undefined ? undefined : JSON.parse(JSON.stringify(value));
+    }
+
+    function setRecoveryStatus(message) {
+        if (LC.statusElement) LC.statusElement.textContent = message;
+    }
+
+    function assertDivinePadlockDisabled() {
+        const sdk = window.bcModSdk;
+        if (!sdk) return;
+
+        if (typeof sdk.getModsInfo !== "function") {
+            throw Error(
+                "The game's ModSDK is present but its mod registry cannot be checked. " +
+                "Recovery stopped rather than risk editing a live protected save."
+            );
+        }
+
+        const mods = sdk.getModsInfo();
+        if (!Array.isArray(mods)) {
+            throw Error("The ModSDK returned an unreadable mod list. Nothing was changed.");
+        }
+
+        const loaded = mods.find(info =>
+            String(info?.name || info?.fullName || "").trim().toLowerCase() === "divine padlock"
+        );
+
+        if (loaded) {
+            throw Error(
+                "Divine Padlock is still loaded in this tab. Disable its separate userscript " +
+                "or FUSAM entry, reload Bondage Club, then run Lucy's Console again. " +
+                "This recovery intentionally refuses to fight an active lock listener."
+            );
+        }
+    }
+
+    function readOwnRecoveryData() {
         if (typeof Player === "undefined" || !Player ||
             !Number.isSafeInteger(Player.MemberNumber)) {
             throw Error("The logged-in player could not be verified.");
         }
 
-        const raw = Player.ExtensionSettings?.[STORAGE_KEY];
-        if (typeof raw !== "string" || !raw) {
-            throw Error("Divine Padlock saved settings were not found.");
+        if (!isRecord(Player.ExtensionSettings)) {
+            throw Error("Player extension settings are unavailable.");
         }
-        if (typeof LZString?.decompressFromBase64 !== "function") {
-            throw Error("The game's save decoder is unavailable. Nothing was changed.");
+
+        const raw = Player.ExtensionSettings[STORAGE_KEY];
+        if (typeof raw !== "string" || !raw) {
+            throw Error("Divine Padlock saved settings were not found. Nothing was changed.");
+        }
+
+        if (typeof LZString === "undefined" ||
+            typeof LZString.decompressFromBase64 !== "function" ||
+            typeof LZString.compressToBase64 !== "function") {
+            throw Error("The game's save decoder/encoder is unavailable. Nothing was changed.");
         }
 
         let saved;
@@ -231,22 +277,35 @@ LC.applyHeartLock = function(parts) {
             }
             saved = JSON.parse(decoded);
         } catch (error) {
-            throw Error("Divine Padlock settings could not be read: " + error.message +
-                ". Do not clear or overwrite this save; use the mod's supported recovery route.");
+            throw Error(
+                "Divine Padlock settings could not be read: " + error.message +
+                ". The original save has not been changed."
+            );
         }
 
-        const padlock = saved?.padlock;
-        if (!isRecord(padlock)) {
+        if (!isRecord(saved?.padlock)) {
             throw Error("The saved Divine Padlock section is missing or malformed. Nothing was changed.");
         }
 
+        const padlock = saved.padlock;
         const locks = padlock.locks === undefined ? {} : padlock.locks;
         if (!isRecord(locks)) {
             throw Error("The saved Divine Padlock lock registry is malformed. Nothing was changed.");
         }
+        for (const [group, entry] of Object.entries(locks)) {
+            if (!isRecord(entry)) {
+                throw Error("The saved lock entry for " + group + " is malformed. Nothing was changed.");
+            }
+        }
+        if (padlock.synced !== undefined && !Array.isArray(padlock.synced)) {
+            throw Error("The saved synced-lock registry is malformed. Nothing was changed.");
+        }
 
         return {
             memberNumber: Player.MemberNumber,
+            raw,
+            saved,
+            padlock,
             locks,
             strict: padlock.strict === true,
             strictPermanent: padlock.strictPermanent === true,
@@ -256,85 +315,336 @@ LC.applyHeartLock = function(parts) {
         };
     }
 
-    function setDiagnosticStatus(message) {
-        if (LC.statusElement) LC.statusElement.textContent = message;
+    function appearanceItemForGroup(group) {
+        return (Player.Appearance || []).find(item =>
+            item?.Asset?.Group?.Name === group
+        ) || (typeof InventoryGet === "function" ? InventoryGet(Player, group) : null);
     }
 
-    // Read-only diagnostic. It deliberately does not edit ExtensionSettings,
-    // appearance, shared settings, audit events or network packets.
+    function backupAppearance() {
+        return (Player.Appearance || []).map(item => ({
+            group: item?.Asset?.Group?.Name ?? null,
+            name: item?.Asset?.Name ?? null,
+            property: cloneJSON(item?.Property ?? null)
+        }));
+    }
+
+    function restoreAppearance(snapshot) {
+        for (const savedItem of snapshot || []) {
+            if (!savedItem.group) continue;
+            const item = appearanceItemForGroup(savedItem.group);
+            if (!item || item.Asset?.Name !== savedItem.name) continue;
+            if (savedItem.property === null) delete item.Property;
+            else item.Property = cloneJSON(savedItem.property);
+        }
+    }
+
+    function syncOwnAppearance() {
+        const inRoom = typeof ServerPlayerIsInChatRoom === "function" &&
+            ServerPlayerIsInChatRoom();
+
+        if (inRoom) {
+            if (typeof ChatRoomCharacterUpdate !== "function") {
+                throw Error("The room appearance-sync function is unavailable.");
+            }
+            ChatRoomCharacterUpdate(Player);
+            return;
+        }
+
+        if (typeof ServerPlayerAppearanceSync !== "function") {
+            throw Error("The account appearance-sync function is unavailable.");
+        }
+        ServerPlayerAppearanceSync();
+    }
+
+    // Emergency recovery applies only to Player. It must be run after Divine Padlock
+    // has been disabled and the tab reloaded, so its private hooks/watchers are absent.
+    // It unlocks identified Divine Padlock items but deliberately leaves the restraints worn.
     LC.recoverDivinePadlock = function (requestedGroup = null) {
-        const state = readOwnDivineState();
+        assertDivinePadlockDisabled();
+
+        const state = readOwnRecoveryData();
         const wantedGroup = requestedGroup ? LC.convertGroup(requestedGroup) : null;
+        const markedGroups = (Player.Appearance || [])
+            .filter(item => item?.Property?.UltimatePadlock === true)
+            .map(item => item.Asset?.Group?.Name)
+            .filter(Boolean);
 
-        const entries = Object.entries(state.locks).filter(([group, entry]) =>
-            isRecord(entry) && (!wantedGroup || LC.convertGroup(group) === wantedGroup)
+        const candidates = new Set([...Object.keys(state.locks), ...markedGroups]);
+        const groups = [...candidates].filter(group =>
+            !wantedGroup || LC.convertGroup(group) === wantedGroup
         );
 
-        const rows = entries.map(([group, entry]) => {
-            const worn = Player.Appearance?.find(item =>
-                item.Asset?.Group?.Name === group
+        const hasStrictState = state.strict || state.strictPermanent ||
+            state.strictLockedBy !== null || state.strictBy !== null || state.permanentMark;
+
+        if (groups.length === 0 && !hasStrictState) {
+            console.info(
+                "[Lucy's Console] Divine Padlock recovery verified clean: no registered lock groups, " +
+                "strict flags or permanent-strict marker remain."
             );
-            return {
-                group,
-                savedItem: entry.item?.name ?? "(not recorded)",
-                wornItem: worn?.Asset?.Name ?? "(empty)",
-                ownerMemberNumber: entry.owner ?? "(not recorded)",
-                selfPlaced: entry.owner === state.memberNumber
-            };
-        });
-
-        console.group("[Lucy's Console] Divine Padlock diagnostic (read-only)");
-        console.log("Player member number:", state.memberNumber);
-        console.log("Registered Divine Padlock groups:", rows.length);
-        console.table(rows);
-        console.log("Strict mode:", state.strict);
-        console.log("Permanent strict mode in saved settings:", state.strictPermanent);
-        console.log("Permanent strict shared marker:", state.permanentMark);
-        console.log("Strict mode controller:", state.strictBy);
-        console.log("Strict lock holder:", state.strictLockedBy);
-        console.info("No saved settings, lock entries, appearance items or server packets were changed.");
-
-        console.info(
-            "For a release, use the Divine Padlock's own item-inspection/unlock interface with its " +
-            "configured combination, or ask an authorised keyholder to open it. The wearer's BC owner " +
-            "is the safety keyholder for the single-key configuration."
-        );
-
-        if (rows.some(row => row.selfPlaced)) {
-            console.warn(
-                "At least one lock is recorded as self-placed. The wearer can only change a self-placed " +
-                "lock during its first five-minute setup window; afterwards use an authorised keyholder."
-            );
+            LC.report(true);
+            setRecoveryStatus("verified clean — no Divine Padlock locks or strict marker found");
+            return;
         }
 
-        if (state.strictPermanent || state.permanentMark) {
-            console.warn(
-                "Permanent strict protection is active. The current mod provides a full-collar owner " +
-                "control to lift permanent strict mode; use that supported control rather than editing the save."
-            );
-        } else if (state.strict) {
-            console.warn(
-                "Strict mode is active. Its permitted owner/keyholder controls are enforced by the wearer's client."
-            );
+        // Build a plan before changing anything. An item is eligible only when
+        // it carries Divine Padlock's marker, or matches its saved item name and
+        // one of the base-lock types used by the mod.
+        const plan = [];
+        const skipped = [];
+        for (const group of groups) {
+            const entry = state.locks[group];
+            const item = appearanceItemForGroup(group);
+
+            if (!item) {
+                plan.push({ group, item: null, staleEntry: !!entry });
+                continue;
+            }
+
+            const property = item.Property || {};
+            const marked = property.UltimatePadlock === true;
+            const savedName = entry?.item?.name;
+            const matchesSavedLock =
+                typeof savedName === "string" &&
+                item.Asset?.Name === savedName &&
+                BASE_LOCKS.has(property.LockedBy);
+
+            if (!marked && !matchesSavedLock) {
+                skipped.push({
+                    group,
+                    item: item.Asset?.Name ?? "(unknown item)",
+                    reason: "Not positively identified as a Divine Padlock item; left unchanged."
+                });
+                continue;
+            }
+
+            plan.push({ group, item, marked, matchesSavedLock });
         }
 
-        if (rows.length === 0 && !state.strict && !state.strictPermanent && !state.permanentMark) {
-            console.info("No Divine Padlock lock entries or strict-mode flags were found in the readable saved settings.");
-        }
-        console.groupEnd();
+        const sharedSettings = Player.OnlineSharedSettings;
+        const markerPresent = sharedSettings?.[PERMANENT_STRICT_MARK_KEY] === "permanent";
+        const initialAppearanceBackup = backupAppearance();
 
-        LC.report(true);
-        setDiagnosticStatus("diagnostic complete — see console");
+        const inRoom = typeof ServerPlayerIsInChatRoom === "function" &&
+            ServerPlayerIsInChatRoom();
+        const appearanceMayChange = plan.some(entry => entry.item);
+        if (typeof ServerPlayerExtensionSettingsSync !== "function") {
+            throw Error("ServerPlayerExtensionSettingsSync is unavailable. Nothing was changed.");
+        }
+        if (markerPresent &&
+            (typeof ServerAccountUpdate === "undefined" ||
+             typeof ServerAccountUpdate.QueueData !== "function")) {
+            throw Error("Shared account-settings sync is unavailable. Nothing was changed.");
+        }
+        if (appearanceMayChange) {
+            if (inRoom && typeof ChatRoomCharacterUpdate !== "function") {
+                throw Error("Room appearance sync is unavailable. Nothing was changed.");
+            }
+            if (!inRoom && typeof ServerPlayerAppearanceSync !== "function") {
+                throw Error("Account appearance sync is unavailable. Nothing was changed.");
+            }
+        }
+
+        const backupKey = BACKUP_PREFIX + "." + state.memberNumber + "." + Date.now();
+        const backup = {
+            createdAt: new Date().toISOString(),
+            memberNumber: state.memberNumber,
+            extensionSettingsRaw: state.raw,
+            permanentStrictMarker: markerPresent ? "permanent" : null,
+            appearance: initialAppearanceBackup
+        };
+
+        try {
+            localStorage.setItem(backupKey, JSON.stringify(backup));
+        } catch (error) {
+            throw Error("Could not save the recovery backup. Nothing was changed: " + error.message);
+        }
+
+        const recovered = [];
+        const failed = [];
+        let appearanceChanged = false;
+
+        try {
+            for (const entry of plan) {
+                const group = entry.group;
+
+                if (!entry.item) {
+                    recovered.push(group);
+                    continue;
+                }
+
+                let item = appearanceItemForGroup(group);
+                if (!item) {
+                    recovered.push(group);
+                    continue;
+                }
+
+                // Try the normal game unlock first. The Divine Padlock addon is
+                // already confirmed unloaded; the marker-based fallback removes
+                // only the lock metadata belonging to this identified item.
+                if (item.Property?.LockedBy && typeof InventoryUnlock === "function") {
+                    try {
+                        InventoryUnlock(Player, group);
+                    } catch (error) {
+                        console.warn(
+                            "[Lucy's Console] InventoryUnlock did not complete for " + group +
+                            "; using the identified-item cleanup fallback.",
+                            error
+                        );
+                    }
+                }
+
+                item = appearanceItemForGroup(group);
+                if (!item) {
+                    recovered.push(group);
+                    appearanceChanged = true;
+                    continue;
+                }
+
+                if (entry.marked || entry.matchesSavedLock) {
+                    if (item.Property) {
+                        delete item.Property.LockedBy;
+                        delete item.Property.LockMemberNumber;
+                        delete item.Property.UltimatePadlock;
+                    }
+                }
+
+                const stillLocked = item.Property?.LockedBy !== undefined &&
+                    item.Property?.LockedBy !== null;
+                const stillMarked = item.Property?.UltimatePadlock === true;
+
+                if (stillLocked || stillMarked) {
+                    failed.push({
+                        group,
+                        item: item.Asset?.Name ?? "(unknown item)",
+                        reason: "The identified lock metadata remained after the cleanup attempt."
+                    });
+                    continue;
+                }
+
+                recovered.push(group);
+                appearanceChanged = true;
+            }
+
+            const nextLocks = { ...state.locks };
+            for (const group of recovered) delete nextLocks[group];
+            state.padlock.locks = nextLocks;
+
+            if (Array.isArray(state.padlock.synced)) {
+                state.padlock.synced = state.padlock.synced
+                    .map(config => {
+                        if (!isRecord(config)) return config;
+                        const groupNames = Array.isArray(config.groupNames)
+                            ? config.groupNames.filter(group => !recovered.includes(group))
+                            : [];
+                        return { ...config, groupNames };
+                    })
+                    .filter(config =>
+                        !isRecord(config) ||
+                        !Array.isArray(config.groupNames) ||
+                        config.groupNames.length > 0
+                    );
+            }
+
+            const remainingGroups = Object.keys(nextLocks);
+            const markedRemain = (Player.Appearance || []).some(item =>
+                item?.Property?.UltimatePadlock === true
+            );
+            const clearGlobalStrict = remainingGroups.length === 0 && !markedRemain;
+
+            if (clearGlobalStrict) {
+                for (const field of [
+                    "strict",
+                    "strictSince",
+                    "strictBy",
+                    "strictByName",
+                    "strictPermanent",
+                    "strictLockedBy",
+                    "strictLockedByName"
+                ]) {
+                    delete state.padlock[field];
+                }
+                if (isRecord(Player.OnlineSharedSettings)) {
+                    delete Player.OnlineSharedSettings[PERMANENT_STRICT_MARK_KEY];
+                }
+            }
+
+            if (recovered.length === 0 && !clearGlobalStrict) {
+                restoreAppearance(initialAppearanceBackup);
+                console.warn("[Lucy's Console] No Divine Padlock groups could be safely recovered.", skipped, failed);
+                LC.report(false);
+                setRecoveryStatus("no eligible Divine Padlock items found — nothing was changed");
+                return;
+            }
+
+            const updatedRaw = LZString.compressToBase64(JSON.stringify(state.saved));
+            if (typeof updatedRaw !== "string" || !updatedRaw) {
+                throw Error("The recovered settings could not be encoded.");
+            }
+            const verificationText = LZString.decompressFromBase64(updatedRaw);
+            const verification = verificationText ? JSON.parse(verificationText) : null;
+            if (!isRecord(verification?.padlock?.locks) ||
+                recovered.some(group => Object.prototype.hasOwnProperty.call(verification.padlock.locks, group))) {
+                throw Error("The updated lock registry failed its verification check.");
+            }
+
+            Player.ExtensionSettings[STORAGE_KEY] = updatedRaw;
+            if (clearGlobalStrict && isRecord(Player.OnlineSharedSettings)) {
+                delete Player.OnlineSharedSettings[PERMANENT_STRICT_MARK_KEY];
+            }
+
+            ServerPlayerExtensionSettingsSync(STORAGE_KEY);
+            if (clearGlobalStrict && markerPresent) {
+                ServerAccountUpdate.QueueData({
+                    OnlineSharedSettings: Player.OnlineSharedSettings
+                });
+            }
+            if (appearanceChanged) {
+                if (typeof CharacterRefresh === "function") CharacterRefresh(Player, true, false);
+                syncOwnAppearance();
+            }
+
+            console.group("[Lucy's Console] Divine Padlock emergency recovery");
+            console.log("Player member number:", state.memberNumber);
+            console.log("Recovered groups:", recovered);
+            console.log("Remaining registered groups:", remainingGroups);
+            console.log("Global strict state cleared:", clearGlobalStrict);
+            console.log("Permanent strict shared marker cleared:", clearGlobalStrict && markerPresent);
+            console.log("Backup:", "localStorage." + backupKey);
+            if (skipped.length) console.table(skipped);
+            if (failed.length) console.table(failed);
+            console.info(
+                "Recovery updates were submitted for this player's settings and appearance. " +
+                "The worn restraint items were left in place; only their identified padlock metadata was removed."
+            );
+            console.groupEnd();
+
+            LC.report(failed.length === 0 && skipped.length === 0);
+            setRecoveryStatus(
+                "recovery submitted — reloading; reopen Lucy and run /divinepadlock free self to verify"
+            );
+            setTimeout(() => location.reload(), 1600);
+        } catch (error) {
+            Player.ExtensionSettings[STORAGE_KEY] = state.raw;
+            restoreAppearance(initialAppearanceBackup);
+            if (markerPresent && isRecord(Player.OnlineSharedSettings)) {
+                Player.OnlineSharedSettings[PERMANENT_STRICT_MARK_KEY] = "permanent";
+            }
+            throw Error(
+                "Recovery stopped after a synchronous error. The original local settings and appearance " +
+                "were restored where possible. Backup: localStorage." + backupKey + ". " + error.message
+            );
+        }
     };
 
-    // Retained for command compatibility. External log rewriting is disabled
-    // because Divine Padlock 1.26+ protects the saved settings from edits.
+    // Log editing is intentionally separate so the original audit trail is preserved.
     LC.clearDivineLog = function () {
         const message =
-            "Log clearing is disabled: Divine Padlock 1.26+ protects its saved settings from external edits. No data was changed.";
+            "Log clearing is disabled: Lucy's recovery preserves the original Divine Padlock audit trail.";
         console.warn("[Lucy's Console] " + message);
         LC.report(false);
-        setDiagnosticStatus("log editing disabled by save-integrity protection");
+        setRecoveryStatus("log editing disabled — audit trail preserved");
     };
 })(window.LucysConsole);
 
@@ -647,7 +957,8 @@ LC.applyHeartLock = function(parts) {
             '<div class="lc-format">',
             '/heartlock {body_part} {owner_id} {target_id}<br><br>',
             '/heartlock free self<br><br>/heartlock free {body_part} self<br><br>',
-            '/divinepadlock free self<br><br>/divinepadlock free {body_part} self<br><br>',
+            '/divinepadlock free self (disable Divine Padlock and reload first)<br><br>',
+            '/divinepadlock free {body_part} self<br><br>',
             '/divinepadlock log clear<br><br>/dogs free self<br><br>',
             '/dogs free {body_part} self<br><br>/free self</div>'
         ].join("");

@@ -13,7 +13,6 @@ for (const token of [
     if (!bundle.includes(token)) throw Error("Missing bundle token: " + token);
 }
 
-// Every feature and UI module must register on the same global object.
 if (!bundle.includes("global.LucysConsole=global.LucysConsole||{}")) {
     throw Error("Shared namespace bootstrap is missing.");
 }
@@ -32,8 +31,24 @@ const end = bundle.indexOf(endMarker, start);
 if (start < 0 || end <= start) throw Error("Could not isolate Divine Padlock module.");
 
 const divineModule = bundle.slice(start, end);
-for (const token of ["LZString.compressToBase64", "ServerPlayerExtensionSettingsSync", "released_invalid", "location.reload"]) {
-    if (divineModule.includes(token)) throw Error("Divine module must not mutate protected saved state: " + token);
+for (const token of [
+    "window.bcModSdk", "getModsInfo", "Disable its separate userscript",
+    "localStorage.setItem", "lucyDivineRecoveryBackup",
+    "LZString.compressToBase64", "ServerPlayerExtensionSettingsSync",
+    "OnlineSharedSettings", "InventoryUnlock", "ServerPlayerAppearanceSync",
+    "ChatRoomCharacterUpdate", "location.reload"
+]) {
+    if (!divineModule.includes(token)) {
+        throw Error("Divine recovery is missing safety/recovery token: " + token);
+    }
+}
+for (const token of ["released_invalid", "callOriginal(", "ChatRoomCharacter[", "targetMemberNumber"]) {
+    if (divineModule.includes(token)) {
+        throw Error("Divine recovery contains a forbidden audit/remote-target path: " + token);
+    }
+}
+if (!divineModule.includes("Player.Appearance") || !divineModule.includes("Player.MemberNumber")) {
+    throw Error("Divine recovery must be scoped to the logged-in player.");
 }
 
 for (const token of [
@@ -49,4 +64,4 @@ if (bookmarklet.length > 3000) throw Error("Bookmarklet is unexpectedly long: " 
 new Function(bundle);
 new Function(bookmarklet.slice("javascript:".length));
 
-console.log("Static checks passed (shared namespace, six module registrations, bundle, Divine read-only guard, bookmarklet).");
+console.log("Static checks passed (shared namespace, self-only Divine recovery guard, backup/sync/verification, bundle and bookmarklet).");

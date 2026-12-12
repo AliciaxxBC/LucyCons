@@ -1,40 +1,45 @@
 # Lucy's Console
 
-Modular Bondage Club browser-console utility. The paste-ready build is `dist/lucys-console.js`; source modules are under `src/`.
+Modular Bondage Club browser-console utility. The paste-ready build is dist/lucys-console.js; source modules are under src/.
 
 ## Run with a bookmark
 
 1. Open Bondage Club in Chrome.
 2. Create any bookmark (for example, bookmark the current page).
-3. Edit that bookmark and replace its URL/address with the complete one-line bookmarklet from [dist/lucy-console.bookmarklet.txt](dist/lucy-console.bookmarklet.txt).
+3. Edit that bookmark and replace its URL/address with the complete one-line bookmarklet from dist/lucy-console.bookmarklet.txt.
 4. Save the bookmark and click it while Bondage Club is open.
 
-The loader fetches the latest public `main` bundle with cache disabled, validates that the expected Lucy build was returned, then injects it as a JavaScript Blob. It prevents duplicate loads and displays an error if fetching or execution fails.
+The loader fetches the latest public main bundle with cache disabled, validates that the expected Lucy build was returned, then injects it as a JavaScript Blob. It prevents duplicate loads and displays an error if fetching or execution fails.
 
-**Important:** Chrome may strip the `javascript:` prefix when pasting into a bookmark address field. Confirm that the saved URL still begins with `javascript:`. If Chrome removes it, edit the bookmark again and type the prefix manually before the remaining code.
+Important: Chrome may strip the javascript: prefix when pasting into a bookmark address field. Confirm that the saved URL still begins with javascript:. If Chrome removes it, edit the bookmark again and type the prefix manually before the remaining code.
 
 ## Manual fallback
 
-Open [dist/lucys-console.js](dist/lucys-console.js), copy its contents, then paste into the developer console (F12) in a logged-in Bondage Club session. The draggable panel appears; press `?` for help.
+Open dist/lucys-console.js, copy its contents, then paste into the developer console (F12) in a logged-in Bondage Club session. The draggable panel appears; press ? for help.
 
 ## Commands
-- `/heartlock {body_part} {owner_id} {target_id}` — apply the original Heart Padlock operation.
-- `/heartlock free self` and `/heartlock free {body_part} self` — clear HeartLock tracking records.
-- `/divinepadlock free self` and `/divinepadlock free {body_part} self` — read-only Divine Padlock status diagnostic. This does not unlock or rewrite protected data.
-- `/divinepadlock log clear` — retained as a compatibility command, but disabled because Divine Padlock 1.26+ guards external save edits.
-- `/dogs free self` and `/dogs free {body_part} self` — attempt DOGS-specific recovery.
-- `/free self` — original broad unlock-and-remove operation.
+- /heartlock {body_part} {owner_id} {target_id} — apply the original Heart Padlock operation.
+- /heartlock free self and /heartlock free {body_part} self — clear HeartLock tracking records.
+- /divinepadlock free self and /divinepadlock free {body_part} self — self-only Divine Padlock emergency recovery. Disable Divine Padlock and reload before using it.
+- /divinepadlock log clear — retained for compatibility, but disabled so Lucy preserves the original audit trail.
+- /dogs free self and /dogs free {body_part} self — attempt DOGS-specific recovery.
+- /free self — original broad unlock-and-remove operation.
 
-Group aliases: arms, hands, legs, feet, neck, head, mouth, eyes, ears, hair, torso, breast(s), pelvis, vulva, butt, boots. Canonical `Item...` names are accepted.
+Group aliases: arms, hands, legs, feet, neck, head, mouth, eyes, ears, hair, torso, breast(s), pelvis, vulva, butt, boots. Canonical Item... names are accepted.
 
-## Divine Padlock recovery
-The current Divine Padlock keeps a private runtime registry, restores edited saved values, guards direct appearance packets and has a separate permanent-strict marker. Editing `ULTIMATE_PADLOCK` is not a supported unlock route and may trigger its protections. The diagnostic reports the saved groups and strict state without changing them.
+## Divine Padlock emergency recovery
 
-For an actual release, use the Divine Padlock's own item-inspection/unlock interface and configured combination, or an authorised keyholder. The wearer's BC owner is the safety keyholder for the single-key configuration. Self-placed locks are only wearer-editable during the first five-minute setup window. A full-collar owner has the supported control to lift permanent strict mode.
+The 1.26+ recovery is intentionally two-stage. First disable the separate Divine Padlock userscript in Tampermonkey/Violentmonkey or disable its FUSAM entry, then reload Bondage Club. Load Lucy again using its bookmarklet and run /divinepadlock free self. Lucy verifies that Divine Padlock is not registered with the ModSDK before making changes.
+
+The recovery creates a local backup, unlocks only positively identified Divine Padlock items on the logged-in player, removes their registry references and synced group references, and clears permanent strict mode only after no Divine Padlock groups or marked items remain. It preserves profiles, unrelated settings, the audit log and the worn restraint items themselves. It never accepts a different player's member number.
+
+After the automatic reload, click the Lucy bookmarklet again and rerun the command. verified clean is the post-reload check. Network submission is not proof of server acceptance; only the second run verifies that the state remained clear.
+
+The backup is stored in a per-player key beginning localStorage.lucyDivineRecoveryBackup. See Recovery notes (docs/RECOVERY-NOTES.md) for details and limitations.
 
 ## Layout
-`src/core` shared runtime and router; `src/escapes` one module per lock; `src/commands` general commands; `src/ui` menu; `scripts/build.js` concatenates in a fixed order and generates the bookmarklet file; `dist` contains the ready-to-run bundle and bookmarklet; `docs` explains architecture and recovery; `tests` contains static checks.
+src/core shared runtime and router; src/escapes one module per lock; src/commands general commands; src/ui menu; scripts/build.js concatenates in a fixed order and generates the bookmarklet file; dist contains the ready-to-run bundle and bookmarklet; docs explains architecture and recovery; tests contains static checks.
 
-The menu owns presentation and forwards input to the command router. The router validates syntax and dispatches to the relevant lock module. Modules register their methods on `window.LucyConsole`; the build script combines them into one pasteable bundle, so there is no runtime network dependency between modules.
+The menu owns presentation and forwards input to the command router. The router validates syntax and dispatches to the relevant lock module. Modules register their methods on window.LucyConsole; the build script combines them into one pasteable bundle, so there is no runtime network dependency between modules.
 
-Run `npm run build` then `npm run check` after edits. Read [Architecture](docs/ARCHITECTURE.md) and [Recovery notes](docs/RECOVERY-NOTES.md) before changing recovery code.
+Run npm run build then npm run check after edits. Read Architecture (docs/ARCHITECTURE.md) and Recovery notes (docs/RECOVERY-NOTES.md) before changing recovery code.
