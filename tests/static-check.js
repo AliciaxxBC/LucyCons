@@ -36,15 +36,29 @@ for (const token of [
     "localStorage.setItem", "lucyDivineRecoveryBackup", "findOriginalRecoveryEvidence",
     "LZString.compressToBase64", "ServerPlayerExtensionSettingsSync",
     "OnlineSharedSettings", "InventoryUnlock", "ServerPlayerAppearanceSync",
-    "ChatRoomCharacterUpdate", "location.reload"
+    "ChatRoomCharacterUpdate", "location.reload",
+    'kind: "released_invalid"', "appendRecoveryRemovalEvents",
+    "Lucy's Console recovery", "EVENT_LOG_MAX = 60"
 ]) {
     if (!divineModule.includes(token)) {
         throw Error("Divine recovery is missing safety/recovery token: " + token);
     }
 }
-for (const token of ["released_invalid", "callOriginal(", "ChatRoomCharacter[", "targetMemberNumber"]) {
+for (const token of ["callOriginal(", "ChatRoomCharacter[", "targetMemberNumber"]) {
     if (divineModule.includes(token)) {
         throw Error("Divine recovery contains a forbidden audit/remote-target path: " + token);
+    }
+}
+if (divineModule.indexOf("appendRecoveryRemovalEvents(state, recovered, originalEvidence)") >
+    divineModule.indexOf("LZString.compressToBase64(JSON.stringify(state.saved))")) {
+    throw Error("Recovery removal event must be added before the recovered settings are encoded.");
+}
+if (!divineModule.includes("by: state.memberNumber") ||
+    !divineModule.includes('detail: (String(itemName) + "(Lucy's Console recovery)")')) {
+    // Whitespace in the detail expression is intentionally flexible below.
+    if (!divineModule.includes("by: state.memberNumber") ||
+        !divineModule.includes("Lucy's Console recovery")) {
+        throw Error("Recovery log must identify the wearer and the Lucy recovery reason.");
     }
 }
 if (!divineModule.includes("Player.Appearance") || !divineModule.includes("Player.MemberNumber")) {
@@ -64,4 +78,4 @@ if (bookmarklet.length > 3000) throw Error("Bookmarklet is unexpectedly long: " 
 new Function(bundle);
 new Function(bookmarklet.slice("javascript:".length));
 
-console.log("Static checks passed (shared namespace, self-only Divine recovery guard, backup/sync/verification, bundle and bookmarklet).");
+console.log("Static checks passed (self-only Divine recovery, backup/sync/verification, recognised recovery log for keyholder alerts, bundle and bookmarklet).");
