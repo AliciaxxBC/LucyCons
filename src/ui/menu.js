@@ -34,7 +34,9 @@
             '/heartlock free self<br><br>/heartlock free {body_part} self<br><br>',
             '/divinepadlock free self (disable Divine Padlock and reload first)<br><br>',
             '/divinepadlock free {body_part} self<br><br>',
-            '/divinepadlock log clear<br><br>/dogs free self<br><br>',
+            '/divinepadlock log clear (clear the entire log; disable Divine Padlock and reload first)<br><br>',
+            '/divinepadlock log clear 1d (last 24 hours; s/m/h/d/w)<br><br>',
+            '/dogs free self<br><br>',
             '/dogs free {body_part} self<br><br>/free self</div>'
         ].join("");
         (document.body || document.documentElement).appendChild(help);
