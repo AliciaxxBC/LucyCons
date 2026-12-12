@@ -13,6 +13,18 @@ for (const token of [
     if (!bundle.includes(token)) throw Error("Missing bundle token: " + token);
 }
 
+// Every feature and UI module must register on the same global object.
+if (!bundle.includes("global.LucysConsole=global.LucysConsole||{}")) {
+    throw Error("Shared namespace bootstrap is missing.");
+}
+if (bundle.includes("window.LucyConsole")) {
+    throw Error("Incorrect window.LucyConsole reference found; modules must use window.LucysConsole.");
+}
+const registrations = (bundle.match(/\}\)\(window\.LucysConsole\);/g) || []).length;
+if (registrations !== 6) {
+    throw Error("Expected six feature/UI registrations on window.LucysConsole; found " + registrations);
+}
+
 const startMarker = "/* ===== src/escapes/divine-padlock.js ===== */";
 const endMarker = "/* ===== src/escapes/dogs.js ===== */";
 const start = bundle.indexOf(startMarker);
@@ -25,14 +37,16 @@ for (const token of ["LZString.compressToBase64", "ServerPlayerExtensionSettings
 }
 
 for (const token of [
-    "javascript:", "fetch(url,{cache:\"no-store\",mode:\"cors\"})",
+    "javascript:", "fetch(url,{cache:\\"no-store\\",mode:\\"cors\\"})",
     "URL.createObjectURL", "__LUCY_CONSOLE_MENU_ERROR__",
-    "window.addEventListener(\"error\",onRuntimeError,true)",
+    "window.addEventListener(\\"error\\",onRuntimeError,true)",
     "raw.githubusercontent.com/AliciaxxBC/LucyCons/main/dist/lucys-console.js"
 ]) {
     if (!bookmarklet.includes(token)) throw Error("Bookmarklet missing diagnostic feature: " + token);
 }
 if (bookmarklet.length > 3000) throw Error("Bookmarklet is unexpectedly long: " + bookmarklet.length);
+
+new Function(bundle);
 new Function(bookmarklet.slice("javascript:".length));
 
-console.log("Static checks passed (bundle syntax, menu mounting, Divine read-only guard, bookmarklet syntax and diagnostics).");
+console.log("Static checks passed (shared namespace, six module registrations, bundle, Divine read-only guard, bookmarklet).");
