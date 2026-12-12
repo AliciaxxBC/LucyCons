@@ -21,7 +21,7 @@ Open dist/lucys-console.js, copy its contents, then paste into the developer con
 - /heartlock {body_part} {owner_id} {target_id} — apply the original Heart Padlock operation.
 - /heartlock free self and /heartlock free {body_part} self — clear HeartLock tracking records.
 - /divinepadlock free self and /divinepadlock free {body_part} self — self-only Divine Padlock emergency recovery. It records each released group as a normal recognised `released_invalid` event, with the wearer's identity and plain item-name detail, so the locker-side missing-lock warning is not triggered. Disable Divine Padlock and reload before using it.
-- /divinepadlock log clear — retained for compatibility, but disabled so Lucy preserves the original audit trail.
+- /divinepadlock log clear — clear the entire Divine Padlock event log. Add a duration (for example, /divinepadlock log clear 1d) to clear only entries from that recent period; older entries are retained.
 - /dogs free self and /dogs free {body_part} self — attempt DOGS-specific recovery.
 - /free self — original broad unlock-and-remove operation.
 
@@ -36,6 +36,12 @@ The recovery creates a local backup, unlocks only positively identified Divine P
 After the automatic reload, click the Lucy bookmarklet again and rerun the command. verified clean is the post-reload check. Network submission is not proof of server acceptance; only the second run verifies that the state remained clear.
 
 The backup is stored in a per-player key beginning localStorage.lucyDivineRecoveryBackup. See Recovery notes (docs/RECOVERY-NOTES.md) for details and limitations.
+
+## Divine Padlock log clearing
+
+The log-clear command edits only the logged-in wearer's `ULTIMATE_PADLOCK.padlock.log` array. With no duration it clears the entire event log; with a duration it removes entries whose timestamps fall within that look-back window. Supported units are seconds (`s`), minutes (`m`), hours (`h`), days (`d`) and weeks (`w`), using values such as `30m`, `12h`, `1d` or `2w`. Thus `1d` means the previous 24 hours. Entries older than the cutoff, future-dated entries and entries without a usable timestamp are retained.
+
+Before running either form, disable the separate Divine Padlock userscript or FUSAM entry and reload Bondage Club. Its active anti-cheat watcher restores externally edited save data, so Lucy refuses to clear the log while Divine Padlock is loaded. Lucy backs up the original compressed settings in a unique `localStorage.lucyDivineLogClearBackup.*` key, verifies the edited data, submits the extension-settings sync and reloads the page. A successful local sync call is not proof of server acceptance; check the log after the reload before re-enabling Divine Padlock.
 
 ## Layout
 src/core shared runtime and router; src/escapes one module per lock; src/commands general commands; src/ui menu; scripts/build.js concatenates in a fixed order and generates the bookmarklet file; dist contains the ready-to-run bundle and bookmarklet; docs explains architecture and recovery; tests contains static checks.
