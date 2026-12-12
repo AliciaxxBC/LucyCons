@@ -38,7 +38,9 @@ for (const token of [
     "OnlineSharedSettings", "InventoryUnlock", "ServerPlayerAppearanceSync",
     "ChatRoomCharacterUpdate", "location.reload",
     'kind: "released_invalid"', "appendRecoveryRemovalEvents",
-    "Lucy's Console recovery", "EVENT_LOG_MAX = 60"
+    "Lucy's Console recovery", "EVENT_LOG_MAX = 60",
+    "findPriorRecoveryGroups", "releasedByGroup",
+    "lucyDivineRecoveryLogRepairBackup", "REMOVAL_EVENT_KINDS"
 ]) {
     if (!divineModule.includes(token)) {
         throw Error("Divine recovery is missing safety/recovery token: " + token);
@@ -57,6 +59,11 @@ if (!divineModule.includes("by: state.memberNumber") ||
     !divineModule.includes("Lucy's Console recovery")) {
     throw Error("Recovery log must identify the wearer and the Lucy recovery reason.");
 }
+if (divineModule.indexOf("findPriorRecoveryGroups(state, originalEvidence, wantedGroup)") >
+    divineModule.indexOf("verified clean: no registered lock groups")) {
+    throw Error("Prior-recovery log repair must run before the verified-clean early return.");
+}
+
 if (!divineModule.includes("Player.Appearance") || !divineModule.includes("Player.MemberNumber")) {
     throw Error("Divine recovery must be scoped to the logged-in player.");
 }
