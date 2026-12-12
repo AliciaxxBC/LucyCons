@@ -9,7 +9,7 @@ The build concatenates ordinary browser scripts in a fixed order; no ES module l
 ## Module ownership
 - `core/namespace.js`: shared namespace, status reporting, group aliases.
 - `escapes/heartlock.js`: HeartLock tracking recovery and original lock-application routine.
-- `escapes/divine-padlock.js`: Divine storage recovery and log clearing.
+- `escapes/divine-padlock.js`: read-only Divine Padlock diagnostics; no external save editing or log rewriting.
 - `escapes/dogs.js`: DOGS storage and item-marker recovery.
 - `commands/free-self.js`: general `/free self` operation.
 - `core/commands.js`: command parsing, validation and dispatch only.
