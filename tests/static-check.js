@@ -355,7 +355,7 @@ function makeRecoveryHarness(version, options = {}) {
     const setTimeoutStub = (callback, delay) => calls.timers.push({ callback, delay });
     const location = { reload() {} };
     const fakeConsole = {
-        info() {}, warn() {}, error() {}, log() {}, group() {}, groupEnd() {}, table() {}
+        info() {}, warn(...args) { calls.warnings.push(args); }, error() {}, log() {}, group() {}, groupEnd() {}, table() {}
     };
     const InventoryGet = (target, requested) =>
         target.Appearance.find(entry => entry.Asset.Group.Name === requested) || null;
