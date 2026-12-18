@@ -203,7 +203,10 @@ LC.applyHeartLock = function(parts) {
 (function (LC) {
     "use strict";
 
-    const STORAGE_KEY = "ULTIMATE_PADLOCK";
+    const STORAGE_KEY = "Vq7Ld";
+    const LEGACY_STORAGE_KEY = "ULTIMATE_PADLOCK";
+    const BACKUP_STORAGE_KEY = "Vq7Lb";
+    const LEGACY_BACKUP_STORAGE_KEY = "UltimatePadlockBackup";
     const PERMANENT_STRICT_MARK_KEY = "UltimatePadlockStrict";
     const BACKUP_PREFIX = "lucyDivineRecoveryBackup";
     const BASE_LOCKS = new Set(["ExclusivePadlock", "LoversPadlock", "OwnerPadlock"]);
@@ -213,6 +216,225 @@ LC.applyHeartLock = function(parts) {
 
     function cloneJSON(value) {
         return value === undefined ? undefined : JSON.parse(JSON.stringify(value));
+    }
+
+    // Divine Padlock 1.29 wraps LZString's Base64 output in a reversible
+    // member-number-seeded alphabet shift. Older 1.28 values have no "~" prefix
+    // and remain ordinary LZString Base64, so the decoder supports both formats.
+    const SAVE_ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/=";
+    const SAVE_PREFIX = "~";
+    const SAVE_SALT = 0x5f3c_a2d1;
+
+    function saveShift(text, seed, sign) {
+        let state = (Math.imul(seed ^ SAVE_SALT, 0x9e37_79b1) ^ 0x85eb_ca6b) >>> 0;
+        const next = () => {
+            state = (state + 0x6d2b_79f5) >>> 0;
+            let value = state;
+            value = Math.imul(value ^ (value >>> 15), value | 1);
+            value ^= value + Math.imul(value ^ (value >>> 7), value | 61);
+            return ((value ^ (value >>> 14)) >>> 0) % SAVE_ALPHABET.length;
+        };
+        let output = "";
+        let previous = 0;
+        for (const character of text) {
+            const index = SAVE_ALPHABET.indexOf(character);
+            if (index < 0) return null;
+            const offset = (next() + previous) % SAVE_ALPHABET.length;
+            const shifted = (index + sign * offset + SAVE_ALPHABET.length) % SAVE_ALPHABET.length;
+            output += SAVE_ALPHABET[shifted];
+            previous = sign === 1 ? shifted : index;
+        }
+        return output;
+    }
+
+    function decompressDivineSave(raw, memberNumber) {
+        if (typeof raw !== "string" || !raw) {
+            throw Error("Divine Padlock save data is empty or not a string.");
+        }
+        const base64 = raw.startsWith(SAVE_PREFIX)
+            ? saveShift(raw.slice(SAVE_PREFIX.length), memberNumber, -1)
+            : raw;
+        if (typeof base64 !== "string") {
+            throw Error("Divine Padlock's 1.29 save encoding could not be decoded for this player.");
+        }
+        const decoded = LZString.decompressFromBase64(base64);
+        if (typeof decoded !== "string" || !decoded) {
+            throw Error("The compressed Divine Padlock save could not be decompressed.");
+        }
+        return decoded;
+    }
+
+    function compressDivineSave(json, memberNumber, obfuscated) {
+        const base64 = LZString.compressToBase64(json);
+        if (typeof base64 !== "string" || !base64) {
+            throw Error("The Divine Padlock save could not be compressed.");
+        }
+        const shifted = obfuscated ? saveShift(base64, memberNumber, 1) : base64;
+        if (typeof shifted !== "string") {
+            throw Error("The Divine Padlock save could not be encoded.");
+        }
+        return obfuscated ? SAVE_PREFIX + shifted : shifted;
+    }
+
+    function readBackupCopies(memberNumber) {
+        const copies = [];
+        const holders = [
+            { holder: Player.OnlineSettings, name: "Player.OnlineSettings" },
+            { holder: Player.ExtensionSettings, name: "Player.ExtensionSettings" }
+        ];
+        for (const entry of holders) {
+            if (!isRecord(entry.holder)) continue;
+            for (const key of [BACKUP_STORAGE_KEY, LEGACY_BACKUP_STORAGE_KEY]) {
+                const raw = entry.holder[key];
+                if (typeof raw !== "string" || !raw) continue;
+                let data;
+                try {
+                    data = JSON.parse(decompressDivineSave(raw, memberNumber));
+                } catch (error) {
+                    throw Error("The Divine Padlock backup at " + entry.name + "[" + key +
+                        "] could not be checked safely: " + error.message);
+                }
+                if (!isRecord(data)) {
+                    throw Error("The Divine Padlock backup at " + entry.name + "[" + key +
+                        "] has an invalid structure.");
+                }
+                copies.push({ holder: entry.holder, holderName: entry.name, key, raw, data });
+            }
+        }
+
+        // Divine 1.29 reads the local backup only when neither account settings
+        // holder supplied a usable backup. Match that fallback for discovery.
+        if (copies.length === 0) {
+            const localKeys = [
+                "Vq7Lb" + memberNumber.toString(36),
+                "Vq7Lb" + memberNumber,
+                LEGACY_STORAGE_KEY + "_backup_" + memberNumber
+            ];
+            for (const key of localKeys) {
+                const raw = localStorage.getItem(key);
+                if (raw === null) continue;
+                let data;
+                try {
+                    data = JSON.parse(decompressDivineSave(raw, memberNumber));
+                } catch (error) {
+                    throw Error("The Divine Padlock local backup " + key +
+                        " could not be checked safely: " + error.message);
+                }
+                if (!isRecord(data)) {
+                    throw Error("The Divine Padlock local backup " + key + " has an invalid structure.");
+                }
+                copies.push({ holder: null, holderName: "localStorage", key, raw, data });
+                break;
+            }
+        }
+        return copies;
+    }
+
+    function backupPadlockSection(backup) {
+        return isRecord(backup?.padlock) ? backup.padlock : backup;
+    }
+
+    function stripRecoveredGroupsFromBackup(backup, groups, clearGlobalStrict) {
+        const section = backupPadlockSection(backup);
+        if (!isRecord(section)) throw Error("A Divine Padlock backup has no usable padlock data.");
+        if (section.locks !== undefined && !isRecord(section.locks)) {
+            throw Error("A Divine Padlock backup lock registry is malformed.");
+        }
+        if (section.locks) {
+            for (const group of groups) delete section.locks[group];
+        }
+        if (section.synced !== undefined && !Array.isArray(section.synced)) {
+            throw Error("A Divine Padlock backup synced registry is malformed.");
+        }
+        if (Array.isArray(section.synced)) {
+            section.synced = section.synced
+                .map(config => {
+                    if (!isRecord(config)) return config;
+                    const groupNames = Array.isArray(config.groupNames)
+                        ? config.groupNames.filter(group => !groups.includes(group))
+                        : [];
+                    return { ...config, groupNames };
+                })
+                .filter(config =>
+                    !isRecord(config) ||
+                    !Array.isArray(config.groupNames) ||
+                    config.groupNames.length > 0
+                );
+        }
+        if (clearGlobalStrict) {
+            for (const field of [
+                "strict", "strictSince", "strictBy", "strictByName",
+                "strictPermanent", "strictLockedBy", "strictLockedByName"
+            ]) delete section[field];
+        }
+        return backup;
+    }
+
+    function prepareBackupWrites(memberNumber, groups, clearGlobalStrict) {
+        const writes = [];
+        const seen = new Set();
+        const add = (kind, holder, key, raw) => {
+            const identity = kind + ":" + key + ":" +
+                (holder === Player.ExtensionSettings ? "extension" :
+                    holder === Player.OnlineSettings ? "online" : "local");
+            if (seen.has(identity) || typeof raw !== "string" || !raw) return;
+            seen.add(identity);
+            let decoded;
+            try {
+                decoded = JSON.parse(decompressDivineSave(raw, memberNumber));
+            } catch (error) {
+                throw Error("Could not verify an existing Divine Padlock backup (" + key +
+                    "); no recovery data was changed: " + error.message);
+            }
+            if (!isRecord(decoded)) throw Error("An existing Divine Padlock backup (" + key + ") is malformed.");
+            const next = stripRecoveredGroupsFromBackup(cloneJSON(decoded), groups, clearGlobalStrict);
+            if (JSON.stringify(next) === JSON.stringify(decoded)) return;
+            const updated = compressDivineSave(JSON.stringify(next), memberNumber, raw.startsWith(SAVE_PREFIX));
+            const verification = JSON.parse(decompressDivineSave(updated, memberNumber));
+            if (JSON.stringify(verification) !== JSON.stringify(next)) {
+                throw Error("The updated Divine Padlock backup (" + key + ") failed verification.");
+            }
+            writes.push({ kind, holder, key, oldValue: raw, newValue: updated, applied: false });
+        };
+
+        for (const holder of [Player.ExtensionSettings, Player.OnlineSettings]) {
+            if (!isRecord(holder)) continue;
+            for (const key of [BACKUP_STORAGE_KEY, LEGACY_BACKUP_STORAGE_KEY]) {
+                add(holder === Player.ExtensionSettings ? "extension" : "online",
+                    holder, key, holder[key]);
+            }
+        }
+
+        const localKeys = [
+            "Vq7Lb" + memberNumber.toString(36),
+            "Vq7Lb" + memberNumber,
+            LEGACY_STORAGE_KEY + "_backup_" + memberNumber
+        ];
+        for (const key of localKeys) {
+            const raw = localStorage.getItem(key);
+            if (raw !== null) add("local", null, key, raw);
+        }
+        return writes;
+    }
+
+    function applyBackupWrites(writes) {
+        for (const write of writes) {
+            if (write.kind === "local") localStorage.setItem(write.key, write.newValue);
+            else write.holder[write.key] = write.newValue;
+            write.applied = true;
+        }
+    }
+
+    function restoreBackupWrites(writes) {
+        for (const write of [...writes].reverse()) {
+            if (!write.applied) continue;
+            try {
+                if (write.kind === "local") localStorage.setItem(write.key, write.oldValue);
+                else write.holder[write.key] = write.oldValue;
+            } catch (error) {
+                console.error("[Lucy's Console] Could not restore a Divine Padlock backup copy:", write.key, error);
+            }
+        }
     }
 
     function setRecoveryStatus(message) {
@@ -258,9 +480,16 @@ LC.applyHeartLock = function(parts) {
             throw Error("Player extension settings are unavailable.");
         }
 
-        const raw = Player.ExtensionSettings[STORAGE_KEY];
-        if (typeof raw !== "string" || !raw) {
-            throw Error("Divine Padlock saved settings were not found. Nothing was changed.");
+        const currentRaw = Player.ExtensionSettings[STORAGE_KEY];
+        const legacyRaw = Player.ExtensionSettings[LEGACY_STORAGE_KEY];
+        const storageKey = typeof currentRaw === "string" && currentRaw
+            ? STORAGE_KEY
+            : typeof legacyRaw === "string" && legacyRaw
+                ? LEGACY_STORAGE_KEY
+                : null;
+        const raw = storageKey === STORAGE_KEY ? currentRaw : storageKey === LEGACY_STORAGE_KEY ? legacyRaw : null;
+        if (!storageKey || typeof raw !== "string" || !raw) {
+            throw Error("Divine Padlock saved settings were not found under Vq7Ld or the legacy ULTIMATE_PADLOCK key. Nothing was changed.");
         }
 
         if (typeof LZString === "undefined" ||
@@ -271,11 +500,7 @@ LC.applyHeartLock = function(parts) {
 
         let saved;
         try {
-            const decoded = LZString.decompressFromBase64(raw);
-            if (typeof decoded !== "string" || !decoded) {
-                throw Error("The compressed save could not be decoded.");
-            }
-            saved = JSON.parse(decoded);
+            saved = JSON.parse(decompressDivineSave(raw, Player.MemberNumber));
         } catch (error) {
             throw Error(
                 "Divine Padlock settings could not be read: " + error.message +
@@ -288,11 +513,11 @@ LC.applyHeartLock = function(parts) {
         }
 
         const padlock = saved.padlock;
-        const locks = padlock.locks === undefined ? {} : padlock.locks;
-        if (!isRecord(locks)) {
+        const primaryLocks = padlock.locks === undefined ? {} : padlock.locks;
+        if (!isRecord(primaryLocks)) {
             throw Error("The saved Divine Padlock lock registry is malformed. Nothing was changed.");
         }
-        for (const [group, entry] of Object.entries(locks)) {
+        for (const [group, entry] of Object.entries(primaryLocks)) {
             if (!isRecord(entry)) {
                 throw Error("The saved lock entry for " + group + " is malformed. Nothing was changed.");
             }
@@ -304,16 +529,44 @@ LC.applyHeartLock = function(parts) {
             throw Error("The saved Divine Padlock event log is malformed. Nothing was changed.");
         }
 
+        const backupCopies = readBackupCopies(Player.MemberNumber);
+        const locks = {};
+        let backupStrict = false;
+        let backupStrictPermanent = false;
+        let backupStrictLockedBy = null;
+        let backupStrictBy = null;
+        for (const copy of backupCopies) {
+            const backup = backupPadlockSection(copy.data);
+            if (!isRecord(backup)) throw Error("A Divine Padlock backup has a malformed structure.");
+            if (backup.locks !== undefined && !isRecord(backup.locks)) {
+                throw Error("A Divine Padlock backup lock registry is malformed.");
+            }
+            Object.assign(locks, backup.locks || {});
+            backupStrict ||= backup.strict === true;
+            backupStrictPermanent ||= backup.strictPermanent === true;
+            backupStrictLockedBy ??= backup.strictLockedBy ?? null;
+            backupStrictBy ??= backup.strictBy ?? null;
+        }
+        Object.assign(locks, primaryLocks);
+        for (const [group, entry] of Object.entries(locks)) {
+            if (!isRecord(entry)) {
+                throw Error("The saved lock entry for " + group + " is malformed. Nothing was changed.");
+            }
+        }
+
         return {
             memberNumber: Player.MemberNumber,
             raw,
+            storageKey,
+            obfuscated: raw.startsWith(SAVE_PREFIX),
             saved,
             padlock,
             locks,
-            strict: padlock.strict === true,
-            strictPermanent: padlock.strictPermanent === true,
-            strictLockedBy: padlock.strictLockedBy ?? null,
-            strictBy: padlock.strictBy ?? null,
+            backupCopies,
+            strict: padlock.strict === true || backupStrict,
+            strictPermanent: padlock.strictPermanent === true || backupStrictPermanent,
+            strictLockedBy: padlock.strictLockedBy ?? backupStrictLockedBy,
+            strictBy: padlock.strictBy ?? backupStrictBy,
             permanentMark: Player.OnlineSharedSettings?.[PERMANENT_STRICT_MARK_KEY] === "permanent"
         };
     }
@@ -391,7 +644,7 @@ LC.applyHeartLock = function(parts) {
                 backupTimestamp: null
             };
 
-            const decoded = LZString.decompressFromBase64(selected.value.extensionSettingsRaw);
+            const decoded = decompressDivineSave(selected.value.extensionSettingsRaw, memberNumber);
             const original = decoded ? JSON.parse(decoded) : null;
             const originalLocks = original?.padlock?.locks ?? {};
             if (!isRecord(originalLocks)) {
@@ -612,8 +865,8 @@ LC.applyHeartLock = function(parts) {
                 const recoveryLogEntries = appendRecoveryRemovalEvents(state, priorRecoveryGroups, originalEvidence);
                 let updatedRaw;
                 try {
-                    updatedRaw = LZString.compressToBase64(JSON.stringify(state.saved));
-                    const verificationText = updatedRaw ? LZString.decompressFromBase64(updatedRaw) : null;
+                    updatedRaw = compressDivineSave(JSON.stringify(state.saved), state.memberNumber, state.obfuscated);
+                    const verificationText = updatedRaw ? decompressDivineSave(updatedRaw, state.memberNumber) : null;
                     const verification = verificationText ? JSON.parse(verificationText) : null;
                     const verifiedLog = verification?.padlock?.log;
                     const verified = Array.isArray(verifiedLog) && priorRecoveryGroups.every(group => {
@@ -631,11 +884,11 @@ LC.applyHeartLock = function(parts) {
                     throw Error("Could not encode or verify the repaired recovery log. Original settings remain unchanged: " + error.message);
                 }
 
-                Player.ExtensionSettings[STORAGE_KEY] = updatedRaw;
+                Player.ExtensionSettings[state.storageKey] = updatedRaw;
                 try {
-                    ServerPlayerExtensionSettingsSync(STORAGE_KEY);
+                    ServerPlayerExtensionSettingsSync(state.storageKey);
                 } catch (error) {
-                    Player.ExtensionSettings[STORAGE_KEY] = state.raw;
+                    Player.ExtensionSettings[state.storageKey] = state.raw;
                     throw Error("Log repair sync failed; original local settings restored: " + error.message);
                 }
 
@@ -669,8 +922,8 @@ LC.applyHeartLock = function(parts) {
 
                 let updatedRaw;
                 try {
-                    updatedRaw = LZString.compressToBase64(JSON.stringify(state.saved));
-                    const verificationText = updatedRaw ? LZString.decompressFromBase64(updatedRaw) : null;
+                    updatedRaw = compressDivineSave(JSON.stringify(state.saved), state.memberNumber, state.obfuscated);
+                    const verificationText = updatedRaw ? decompressDivineSave(updatedRaw, state.memberNumber) : null;
                     const verification = verificationText ? JSON.parse(verificationText) : null;
                     const verifiedLog = verification?.padlock?.log;
                     const hasLegacySuffix = Array.isArray(verifiedLog) && verifiedLog.some(event =>
@@ -686,11 +939,11 @@ LC.applyHeartLock = function(parts) {
                     throw Error("Could not encode or verify the normal-format recovery log. Original settings remain unchanged: " + error.message);
                 }
 
-                Player.ExtensionSettings[STORAGE_KEY] = updatedRaw;
+                Player.ExtensionSettings[state.storageKey] = updatedRaw;
                 try {
-                    ServerPlayerExtensionSettingsSync(STORAGE_KEY);
+                    ServerPlayerExtensionSettingsSync(state.storageKey);
                 } catch (error) {
-                    Player.ExtensionSettings[STORAGE_KEY] = state.raw;
+                    Player.ExtensionSettings[state.storageKey] = state.raw;
                     throw Error("Log format sync failed; original local settings restored: " + error.message);
                 }
 
@@ -790,6 +1043,7 @@ LC.applyHeartLock = function(parts) {
         const recovered = [];
         const failed = [];
         let appearanceChanged = false;
+        let backupWrites = [];
 
         try {
             for (const entry of plan) {
@@ -911,23 +1165,41 @@ LC.applyHeartLock = function(parts) {
             }
 
             const recoveryLogEntries = appendRecoveryRemovalEvents(state, recovered, originalEvidence);
-            const updatedRaw = LZString.compressToBase64(JSON.stringify(state.saved));
+            const updatedRaw = compressDivineSave(JSON.stringify(state.saved), state.memberNumber, state.obfuscated);
             if (typeof updatedRaw !== "string" || !updatedRaw) {
                 throw Error("The recovered settings could not be encoded.");
             }
-            const verificationText = LZString.decompressFromBase64(updatedRaw);
+            const verificationText = decompressDivineSave(updatedRaw, state.memberNumber);
             const verification = verificationText ? JSON.parse(verificationText) : null;
             if (!isRecord(verification?.padlock?.locks) ||
                 recovered.some(group => Object.prototype.hasOwnProperty.call(verification.padlock.locks, group))) {
                 throw Error("The updated lock registry failed its verification check.");
             }
 
-            Player.ExtensionSettings[STORAGE_KEY] = updatedRaw;
+            // 1.29 merges its redundant Vq7Lb backup copies back into the live
+            // storage on load. Remove the recovered registry/synced references
+            // from every existing copy before syncing, or those locks return.
+            backupWrites = prepareBackupWrites(state.memberNumber, recovered, clearGlobalStrict);
+            if (backupWrites.some(write => write.kind === "online") &&
+                (typeof ServerAccountUpdate === "undefined" ||
+                 typeof ServerAccountUpdate.QueueData !== "function")) {
+                throw Error("OnlineSettings backup sync is unavailable; no recovery data was changed.");
+            }
+
+            Player.ExtensionSettings[state.storageKey] = updatedRaw;
             if (clearGlobalStrict && isRecord(Player.OnlineSharedSettings)) {
                 delete Player.OnlineSharedSettings[PERMANENT_STRICT_MARK_KEY];
             }
+            applyBackupWrites(backupWrites);
 
-            ServerPlayerExtensionSettingsSync(STORAGE_KEY);
+            ServerPlayerExtensionSettingsSync(state.storageKey);
+            const extensionBackupKeys = [...new Set(backupWrites
+                .filter(write => write.kind === "extension")
+                .map(write => write.key))];
+            for (const key of extensionBackupKeys) ServerPlayerExtensionSettingsSync(key);
+            if (backupWrites.some(write => write.kind === "online")) {
+                ServerAccountUpdate.QueueData({ OnlineSettings: Player.OnlineSettings }, true);
+            }
             if (clearGlobalStrict && markerPresent) {
                 ServerAccountUpdate.QueueData({
                     OnlineSharedSettings: Player.OnlineSharedSettings
@@ -961,7 +1233,8 @@ LC.applyHeartLock = function(parts) {
             );
             setTimeout(() => location.reload(), 1600);
         } catch (error) {
-            Player.ExtensionSettings[STORAGE_KEY] = state.raw;
+            Player.ExtensionSettings[state.storageKey] = state.raw;
+            restoreBackupWrites(backupWrites);
             restoreAppearance(initialAppearanceBackup);
             if (markerPresent && isRecord(Player.OnlineSharedSettings)) {
                 Player.OnlineSharedSettings[PERMANENT_STRICT_MARK_KEY] = "permanent";
@@ -1056,8 +1329,8 @@ LC.applyHeartLock = function(parts) {
         state.padlock.log = remaining;
         let updatedRaw;
         try {
-            updatedRaw = LZString.compressToBase64(JSON.stringify(state.saved));
-            const verificationText = updatedRaw ? LZString.decompressFromBase64(updatedRaw) : null;
+            updatedRaw = compressDivineSave(JSON.stringify(state.saved), state.memberNumber, state.obfuscated);
+            const verificationText = updatedRaw ? decompressDivineSave(updatedRaw, state.memberNumber) : null;
             const verification = verificationText ? JSON.parse(verificationText) : null;
             const verifiedLog = verification?.padlock?.log;
             if (!Array.isArray(verifiedLog) ||
@@ -1071,11 +1344,11 @@ LC.applyHeartLock = function(parts) {
             );
         }
 
-        Player.ExtensionSettings[STORAGE_KEY] = updatedRaw;
+        Player.ExtensionSettings[state.storageKey] = updatedRaw;
         try {
-            ServerPlayerExtensionSettingsSync(STORAGE_KEY);
+            ServerPlayerExtensionSettingsSync(state.storageKey);
         } catch (error) {
-            Player.ExtensionSettings[STORAGE_KEY] = state.raw;
+            Player.ExtensionSettings[state.storageKey] = state.raw;
             throw Error("Log-clear sync failed; the original local settings were restored: " + error.message);
         }
 
