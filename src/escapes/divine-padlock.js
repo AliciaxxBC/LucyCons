@@ -82,9 +82,13 @@
         ];
         for (const entry of holders) {
             if (!isRecord(entry.holder)) continue;
-            for (const key of [BACKUP_STORAGE_KEY, LEGACY_BACKUP_STORAGE_KEY]) {
-                const raw = entry.holder[key];
-                if (typeof raw !== "string" || !raw) continue;
+            const selectedKey = entry.holder[BACKUP_STORAGE_KEY] !== null &&
+                entry.holder[BACKUP_STORAGE_KEY] !== undefined
+                ? BACKUP_STORAGE_KEY : LEGACY_BACKUP_STORAGE_KEY;
+            const raw = entry.holder[selectedKey];
+            if (typeof raw !== "string" || !raw) continue;
+            {
+                const key = selectedKey;
                 let data;
                 try {
                     data = JSON.parse(decompressDivineSave(raw, memberNumber));
@@ -197,10 +201,11 @@
 
         for (const holder of [Player.ExtensionSettings, Player.OnlineSettings]) {
             if (!isRecord(holder)) continue;
-            for (const key of [BACKUP_STORAGE_KEY, LEGACY_BACKUP_STORAGE_KEY]) {
-                add(holder === Player.ExtensionSettings ? "extension" : "online",
-                    holder, key, holder[key]);
-            }
+            const selectedKey = holder[BACKUP_STORAGE_KEY] !== null &&
+                holder[BACKUP_STORAGE_KEY] !== undefined
+                ? BACKUP_STORAGE_KEY : LEGACY_BACKUP_STORAGE_KEY;
+            add(holder === Player.ExtensionSettings ? "extension" : "online",
+                holder, selectedKey, holder[selectedKey]);
         }
 
         const localKeys = [
