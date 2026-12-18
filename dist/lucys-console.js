@@ -787,8 +787,6 @@ LC.applyHeartLock = function(parts) {
                 originalEvidence.byGroup.get(group)?.itemName ||
                 appearanceItemForGroup(group)?.Asset?.Name ||
                 group;
-            const detail = String(itemName).slice(0, 80);
-
             if (!recoveryRemovalEventCanBeConfirmed(state, group, itemName)) continue;
 
             log.push({
@@ -796,7 +794,7 @@ LC.applyHeartLock = function(parts) {
                 kind: "released_invalid",
                 group,
                 by: state.memberNumber,
-                detail
+                detail: String(itemName).slice(0, 80)
             });
             appended++;
 
