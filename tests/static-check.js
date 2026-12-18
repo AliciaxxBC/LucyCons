@@ -131,7 +131,7 @@ function makeLogClearHarness(log, now, options = {}) {
         statusElement: { textContent: "" }
     };
     const fakeConsole = {
-        info() {}, warn() {}, error() {}, log() {}, group() {}, groupEnd() {}, table() {}
+        info() {}, warn(...args) { calls.warnings.push(args); }, error() {}, log() {}, group() {}, groupEnd() {}, table() {}
     };
     const window = {
         LucysConsole: LC,
@@ -267,7 +267,7 @@ function testDecodeSave(raw, memberNumber) {
     const base64 = raw.startsWith("~") ? testSaveShift(raw.slice(1), memberNumber, -1) : raw;
     return JSON.parse(Buffer.from(base64, "base64").toString("utf8"));
 }
-function makeRecoveryHarness(version) {
+function makeRecoveryHarness(version, options = {}) {
     const memberNumber = 24680;
     const group = "ItemArms";
     const itemName = "TestRestraint";
@@ -324,6 +324,7 @@ function makeRecoveryHarness(version) {
         : {};
     const Player = {
         MemberNumber: memberNumber,
+        AssetFamily: "Female3DCG",
         Appearance: [item],
         ExtensionSettings: ext,
         OnlineSettings: online,
@@ -341,7 +342,7 @@ function makeRecoveryHarness(version) {
         setItem(key, value) { storageEntries.set(String(key), String(value)); },
         removeItem(key) { storageEntries.delete(String(key)); }
     };
-    const calls = { sync: [], queue: [], timers: [], appearanceSync: 0 };
+    const calls = { sync: [], queue: [], timers: [], warnings: [], appearanceSync: 0 };
     const LC = { report() {}, statusElement: { textContent: "" } };
     const window = {
         LucysConsole: LC,
@@ -363,17 +364,19 @@ function makeRecoveryHarness(version) {
     const ServerPlayerAppearanceSync = () => { calls.appearanceSync++; };
     const ChatRoomCharacterUpdate = () => {};
     const CharacterRefresh = () => {};
+    const AssetGet = (_family, _group, name) =>
+        options.assetExists === false ? null : (name === itemName ? { Name: name } : null);
     new Function(
         "window", "Player", "LZString", "localStorage",
         "ServerPlayerExtensionSettingsSync", "ServerAccountUpdate", "CurrentTime",
         "setTimeout", "location", "console", "InventoryGet", "InventoryUnlock",
         "ServerPlayerIsInChatRoom", "ServerPlayerAppearanceSync",
-        "ChatRoomCharacterUpdate", "CharacterRefresh", divineModule
+        "ChatRoomCharacterUpdate", "CharacterRefresh", "AssetGet", divineModule
     )(
         window, Player, lz, localStorage, ServerPlayerExtensionSettingsSync,
         ServerAccountUpdate, Date.now(), setTimeoutStub, location, fakeConsole,
         InventoryGet, InventoryUnlock, ServerPlayerIsInChatRoom,
-        ServerPlayerAppearanceSync, ChatRoomCharacterUpdate, CharacterRefresh
+        ServerPlayerAppearanceSync, ChatRoomCharacterUpdate, CharacterRefresh, AssetGet
     );
     return { LC, Player, localStorage, calls, memberNumber, group, item, version };
 }
@@ -412,6 +415,12 @@ for (const [label, raw] of [
 }
 assertTest(modernRecovery.Player.OnlineSharedSettings.UltimatePadlockStrict === undefined,
     "1.29 shared permanent-strict marker must be removed after the final lock");
+assertTest(!modernPrimary.padlock.log.some(event =>
+    event.kind === "released_invalid" && event.group === modernRecovery.group),
+    "1.29 must not fabricate a released_invalid event while the item's asset still exists");
+assertTest(modernRecovery.calls.warnings.some(args =>
+    args.join(" ").includes("keyholder") && args.join(" ").includes("re-lock")),
+    "1.29 local recovery must warn that a keyholder client may re-lock an item whose asset exists");
 assertTest(modernRecovery.calls.sync.includes("Vq7Ld") &&
     modernRecovery.calls.sync.includes("Vq7Lb"),
     "1.29 primary and ExtensionSettings backup copies must both be synced");
@@ -419,6 +428,16 @@ assertTest(modernRecovery.calls.queue.some(call =>
     call.data.OnlineSettings && call.immediate === true) &&
     modernRecovery.calls.queue.some(call => call.data.OnlineSharedSettings),
     "1.29 OnlineSettings backup and permanent-strict marker must be submitted");
+
+const missingAssetRecovery = makeRecoveryHarness("1.29", { assetExists: false });
+missingAssetRecovery.LC.recoverDivinePadlock();
+const missingAssetPrimary = testDecodeSave(
+    missingAssetRecovery.Player.ExtensionSettings.Vq7Ld, missingAssetRecovery.memberNumber
+);
+assertTest(missingAssetPrimary.padlock.log.some(event =>
+    event.kind === "released_invalid" && event.group === missingAssetRecovery.group &&
+    event.by === missingAssetRecovery.memberNumber && event.detail === "TestRestraint"),
+    "1.29 may record released_invalid only when the item asset is absent");
 
 const legacyRecovery = makeRecoveryHarness("1.28");
 legacyRecovery.LC.recoverDivinePadlock();
@@ -432,6 +451,12 @@ assertTest(!Object.prototype.hasOwnProperty.call(legacyPrimary.padlock.locks, le
     "1.28 legacy lock registry must still be cleared");
 assertTest(legacyRecovery.calls.sync.includes("ULTIMATE_PADLOCK"),
     "1.28 legacy recovery must sync the legacy primary key");
+const legacyLog = testDecodeSave(
+    legacyRecovery.Player.ExtensionSettings.ULTIMATE_PADLOCK, legacyRecovery.memberNumber
+).padlock.log;
+assertTest(legacyLog.some(event => event.kind === "released_invalid" &&
+    event.group === legacyRecovery.group),
+    "1.28 recovery must retain its legacy removal-event behavior");
 assertTest(legacyRecovery.Player.ExtensionSettings.Vq7Ld === undefined,
     "1.28 compatibility must not fabricate a new 1.29 primary key");
 
