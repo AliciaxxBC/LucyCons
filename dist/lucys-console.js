@@ -707,10 +707,9 @@ LC.applyHeartLock = function(parts) {
         }
     }
 
-    // Divine Padlock's keyholder client suppresses its missing-lock warning only
-    // when the wearer's log contains a recognised removal event for that group.
-    // "released_invalid" is an existing removal kind; the detail makes the
-    // wearer-initiated Lucy recovery explicit rather than pretending a key was used.
+    // "released_invalid" is version-sensitive. Divine 1.29 accepts it in the
+    // keyholder's missing-lock check only when AssetGet says the item asset no
+    // longer exists. Never fabricate a removal receipt for a still-available asset.
     const EVENT_LOG_MAX = 60;
     const REMOVAL_EVENT_KINDS = new Set([
         "unlocked_key", "unlocked_combination", "unlocked_timer", "released_invalid"
@@ -749,6 +748,20 @@ LC.applyHeartLock = function(parts) {
         "strict_locked", "strict_unlocked", "safeword_undone"
     ]);
 
+    function recoveryRemovalEventCanBeConfirmed(state, group, itemName) {
+        // Divine 1.29's keyholder-side predicate is:
+        // released_invalid => !AssetGet(wearer.AssetFamily, group, savedItemName).
+        // If we cannot check the same catalog fact locally, fail closed and do
+        // not write an event that the keyholder client is known to reject.
+        if (!state.obfuscated) return true; // Keep the 1.28 legacy behavior.
+        if (typeof AssetGet !== "function") return false;
+        try {
+            return !AssetGet(Player.AssetFamily, group, itemName);
+        } catch {
+            return false;
+        }
+    }
+
     function appendRecoveryRemovalEvents(state, groups, originalEvidence) {
         const log = state.padlock.log === undefined ? [] : state.padlock.log;
         if (!Array.isArray(log)) {
@@ -762,6 +775,7 @@ LC.applyHeartLock = function(parts) {
         const latestLogTime = log.reduce((latest, event) =>
             Number.isFinite(event?.t) ? Math.max(latest, event.t) : latest, 0);
         const timestamp = Math.max(systemTime, latestLogTime);
+        let appended = 0;
 
         for (const group of groups) {
             if (typeof group !== "string" || !/^Item[A-Za-z0-9]{1,40}$/.test(group)) {
@@ -773,16 +787,20 @@ LC.applyHeartLock = function(parts) {
                 originalEvidence.byGroup.get(group)?.itemName ||
                 appearanceItemForGroup(group)?.Asset?.Name ||
                 group;
+            const detail = String(itemName).slice(0, 80);
+
+            if (!recoveryRemovalEventCanBeConfirmed(state, group, itemName)) continue;
 
             log.push({
                 t: timestamp,
                 kind: "released_invalid",
                 group,
                 by: state.memberNumber,
-                detail: String(itemName).slice(0, 80)
+                detail
             });
+            appended++;
 
-            // Match Divine Padlock 1.26's event-log retention: routine entries
+            // Match Divine Padlock's event-log retention: routine entries
             // are evicted first, while removal and strict-state events are kept.
             while (log.length > EVENT_LOG_MAX) {
                 const routineIndex = log.findIndex(event => !KEPT_EVENT_KINDS.has(event?.kind));
@@ -791,7 +809,7 @@ LC.applyHeartLock = function(parts) {
         }
 
         state.padlock.log = log;
-        return groups.length;
+        return appended;
     }
 
     // Repair a prior Lucy recovery only when its original backup proves the
@@ -809,6 +827,7 @@ LC.applyHeartLock = function(parts) {
                 const property = item.Property || {};
                 if (property.UltimatePadlock === true ||
                     (property.LockedBy !== undefined && property.LockedBy !== null)) return false;
+                if (!recoveryRemovalEventCanBeConfirmed(state, group, evidence.itemName)) return false;
 
                 const alreadyRecorded = log.some(event =>
                     event?.group === group &&
@@ -1221,6 +1240,18 @@ LC.applyHeartLock = function(parts) {
             console.log("Remaining registered groups:", remainingGroups);
             console.log("Global strict state cleared:", clearGlobalStrict);
             console.log("Recognised recovery events recorded:", recoveryLogEntries);
+            const keyholderUnconfirmedGroups = state.obfuscated
+                ? recovered.length - recoveryLogEntries
+                : 0;
+            console.log("1.29 groups without a keyholder-confirmable release event:", keyholderUnconfirmedGroups);
+            if (keyholderUnconfirmedGroups > 0) {
+                console.warn(
+                    "[Lucy's Console] Local Divine Padlock data was cleared, but a keyholder running 1.29 " +
+                    "can still classify this as a missing lock while the item asset exists and may re-lock it. " +
+                    "The original keyholder must authorise the release; Lucy cannot make their client accept " +
+                    "an invalid removal event."
+                );
+            }
             console.log("Permanent strict shared marker cleared:", clearGlobalStrict && markerPresent);
             console.log("Backup:", "localStorage." + backupKey);
             console.log("Original verification backup:", originalEvidence.key || "(none found)");
@@ -1233,9 +1264,9 @@ LC.applyHeartLock = function(parts) {
             console.groupEnd();
 
             LC.report(failed.length === 0 && skipped.length === 0);
-            setRecoveryStatus(
-                "recovery submitted — reloading; reopen Lucy and run /divinepadlock free self to verify"
-            );
+            setRecoveryStatus(keyholderUnconfirmedGroups > 0
+                ? "local recovery submitted — a Divine 1.29 keyholder may re-lock this item; authorised release required"
+                : "recovery submitted — reloading; reopen Lucy and run /divinepadlock free self to verify");
             setTimeout(() => location.reload(), 1600);
         } catch (error) {
             Player.ExtensionSettings[state.storageKey] = state.raw;
