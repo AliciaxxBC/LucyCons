@@ -1,0 +1,262 @@
+LUCYCONS_CONTEXT.txt
+=====================
+
+Purpose
+-------
+Lucy's Console is a modular, paste-in/bookmarklet Bondage Club utility. Its
+lock-specific commands attempt recovery of the logged-in Player's own lock
+tracking data. It also contains a separate broad /free self command which
+removes worn items. It does not run as a Tampermonkey/Violentmonkey userscript.
+
+Repository snapshot audited for this baseline context:
+- Repository: AliciaxxBC/LucyCons
+- Branch: main
+- Commit: 61ce02b7ac71c0a1133cacbc5188ee501af230df
+- Namespace version: 1.0.0
+- The dist files are generated from src by scripts/build.js; do not hand-edit
+  the generated bundle without making the corresponding source change.
+
+File layout
+-----------
+.github/workflows/ci.yml
+  GitHub Actions uses Node 20 and runs npm run build, then npm run check.
+
+README.md
+  Installation, command help, recovery warnings and project overview.
+
+dist/lucy-console.bookmarklet.txt
+  Complete bookmarklet loader, intended to be copied into a browser bookmark.
+
+dist/lucys-console.js
+  Generated, self-contained script bundle downloaded by the bookmarklet or
+  pasted into the game's developer console.
+
+docs/ARCHITECTURE.md
+  Module ownership, build ordering, contribution and safety rules.
+
+docs/RECOVERY-NOTES.md
+  Recovery semantics, safeguards, sync limitations and testing boundary.
+
+package.json
+  Defines npm run build and npm run check. No runtime npm dependencies are
+  declared.
+
+scripts/build.js
+  Concatenates the source files in a fixed order and generates both dist files.
+
+src/core/namespace.js
+  Creates window.LucysConsole, sets version 1.0.0, status reporting and body
+  group aliases (for example arms -> ItemArms).
+
+src/escapes/heartlock.js
+  HeartLock recovery and the original /heartlock item-lock command.
+
+src/escapes/divine-padlock.js
+  Divine Padlock recovery and wearer event-log clearing. All direct Divine
+  Padlock settings, appearance markers, backups and sync logic are here.
+
+src/escapes/dogs.js
+  DOGS-specific recovery. Reads Player.ExtensionSettings.DOGS, decompresses
+  it with LZString, and operates on deviousPadlock.itemGroups and DOGS item
+  markers.
+
+src/commands/free-self.js
+  The separate broad /free self command. It scans Player.Appearance, attempts
+  InventoryUnlock, then InventoryRemove for each selected group.
+
+src/core/commands.js
+  Parses/validates command text and dispatches to methods on LucysConsole.
+
+src/ui/menu.js
+  Creates the draggable Lucy panel, input, help, minimise and close controls.
+
+src/main.js
+  Checks that all expected feature methods were registered.
+
+tests/static-check.js
+  Validates generated bundle contents and syntax, command wiring, recovery
+  guard tokens, bookmarklet diagnostics, and existing Divine log-clear mock
+  cases. It is not a full Bondage Club/server integration test.
+
+How it loads
+------------
+1. scripts/build.js concatenates, in order:
+   src/core/namespace.js
+   src/escapes/heartlock.js
+   src/escapes/divine-padlock.js
+   src/escapes/dogs.js
+   src/commands/free-self.js
+   src/core/commands.js
+   src/ui/menu.js
+   src/main.js
+2. The build writes dist/lucys-console.js and
+   dist/lucy-console.bookmarklet.txt.
+3. The bookmarklet starts by checking for the #lucys-console element and the
+   window.__LUCY_CONSOLE_LOADING__ flag to avoid duplicate loads.
+4. It fetches:
+   https://raw.githubusercontent.com/AliciaxxBC/LucyCons/main/dist/lucys-console.js?cb=<current timestamp>
+   using fetch with cache: "no-store" and mode: "cors".
+5. It checks for expected bundle markers, then injects the response through a
+   JavaScript Blob URL. It verifies the menu-mounted flag and DOM element and
+   reports loader/runtime failures. Blob URLs are revoked after completion.
+6. Manual fallback: paste all of dist/lucys-console.js into the developer
+   console while logged in to Bondage Club.
+7. There is no runtime network dependency between modules after the bundle is
+   fetched; all features register on window.LucysConsole.
+
+Command flow
+------------
+src/ui/menu.js calls LC.run for the Run button or Enter key.
+src/core/commands.js tokenises the command, validates its argument count and
+dispatches:
+- /divinepadlock free self -> LC.recoverDivinePadlock()
+- /divinepadlock free <body_part> self -> LC.recoverDivinePadlock(group)
+- /divinepadlock log clear [duration] -> LC.clearDivineLog(duration)
+- /heartlock free ... -> LC.recoverHeartLock(...)
+- /dogs free ... -> LC.recoverDOGS(...)
+- /free self -> LC.freeSelf()
+- /heartlock <group> <owner_id> <target_id> -> LC.applyHeartLock(...)
+
+The router catches thrown errors and reports failure in the panel/console.
+
+Divine Padlock data access in the audited Lucy source
+-----------------------------------------------------
+All direct Divine Padlock integration is in src/escapes/divine-padlock.js.
+The current implementation at the baseline commit assumes the older storage
+format:
+
+1. Main save:
+   - Constant STORAGE_KEY = "ULTIMATE_PADLOCK".
+   - Read: Player.ExtensionSettings[STORAGE_KEY].
+   - Expected value: non-empty string containing LZString Base64-compressed
+     JSON. The code calls LZString.decompressFromBase64(raw), then JSON.parse.
+   - Required object: saved.padlock.
+   - Lock registry: saved.padlock.locks, keyed by body-part AssetGroup name
+     such as ItemArms. Each present group entry must be an object; identification
+     uses entry.item.name.
+   - Synced groups: saved.padlock.synced; each relevant config may contain
+     groupNames, and recovery removes the released group names.
+   - Event log: saved.padlock.log, an array of event objects.
+
+2. Lock and item identification:
+   - BASE_LOCKS = {"ExclusivePadlock", "LoversPadlock", "OwnerPadlock"}.
+   - The live marker is Player.Appearance[*].Property.UltimatePadlock === true.
+   - Other live lock properties read/cleared are Property.LockedBy and
+     Property.LockMemberNumber.
+   - The actual worn asset identity is item.Asset.Name and its group is
+     item.Asset.Group.Name.
+   - Inventory lookup fallback: InventoryGet(Player, group).
+
+3. Strict-mode state:
+   - saved.padlock fields read: strict, strictPermanent, strictLockedBy,
+     strictBy.
+   - Other saved fields removed when all Divine groups are recovered:
+     strict, strictSince, strictBy, strictByName, strictPermanent,
+     strictLockedBy, strictLockedByName.
+   - Permanent strict marker:
+     PERMANENT_STRICT_MARK_KEY = "UltimatePadlockStrict".
+     Read/write path: Player.OnlineSharedSettings[PERMANENT_STRICT_MARK_KEY].
+     The expected marker value is the literal string "permanent".
+   - When this marker is cleared, the code queues
+     ServerAccountUpdate.QueueData({ OnlineSharedSettings: Player.OnlineSharedSettings }).
+
+4. Local backup and evidence:
+   - BACKUP_PREFIX = "lucyDivineRecoveryBackup".
+   - Recovery writes localStorage key
+     lucyDivineRecoveryBackup.<Player.MemberNumber>.<Date.now()>.
+   - Its JSON value includes createdAt, memberNumber, extensionSettingsRaw
+     (the exact original compressed main-save string), permanentStrictMarker,
+     and appearance (an array of group/name/property snapshots).
+   - findOriginalRecoveryEvidence scans localStorage keys with this prefix and
+     this player's member number, and uses the earliest numeric timestamp as
+     the original evidence source.
+   - Additional recovery repair backups:
+     lucyDivineRecoveryLogRepairBackup.<member>.<timestamp>
+     lucyDivineRecoveryLogFormatBackup.<member>.<timestamp>
+   - Event-log clearing backup:
+     lucyDivineLogClearBackup.<member>.<timestamp>
+     It stores the exact pre-edit main-save string and log-clear metadata.
+
+5. Disable/safety check:
+   - assertDivinePadlockDisabled reads window.bcModSdk.
+   - If ModSDK exists, it requires getModsInfo() to return an array and refuses
+     recovery/log clearing when a mod name/fullName case-insensitively equals
+     "divine padlock".
+   - If ModSDK exists but cannot be inspected, the function fails closed.
+   - If ModSDK is absent, the check returns without proving that the add-on is
+     unloaded. The README and recovery notes therefore instruct the user to
+     disable Divine Padlock and reload before running Lucy.
+
+6. Recovery read/write and side effects:
+   - readOwnRecoveryData verifies Player.MemberNumber is a safe integer and
+     Player.ExtensionSettings is an object, reads STORAGE_KEY, decompresses
+     and parses the JSON, validates padlock.locks, padlock.synced and
+     padlock.log, and returns the raw string plus references to parsed state.
+   - Candidate groups come from saved padlock.locks, live
+     Property.UltimatePadlock markers, and original local backup evidence.
+   - A worn item is only edited when positively identified by a live marker,
+     matching saved item name plus one of BASE_LOCKS, or matching original
+     backup evidence.
+   - Recovery first attempts InventoryUnlock(Player, group), then re-reads
+     the item and removes LockedBy, LockMemberNumber and UltimatePadlock only
+     from the identified item. Worn restraints are not removed.
+   - It deletes recovered groups from saved.padlock.locks and removes those
+     names from saved.padlock.synced[*].groupNames.
+   - It appends a standard released_invalid event for each recovered group:
+     { t, kind: "released_invalid", group, by: Player.MemberNumber,
+       detail: <plain item asset name> }.
+     It caps the log at 60 events using the retained-event rules in the source.
+   - It serializes JSON and compresses with LZString.compressToBase64, decodes
+     the result again for validation, then writes
+     Player.ExtensionSettings[STORAGE_KEY] and calls
+     ServerPlayerExtensionSettingsSync(STORAGE_KEY).
+   - If appearance changed, it calls CharacterRefresh when available and
+     syncs via ChatRoomCharacterUpdate(Player) in a room or
+     ServerPlayerAppearanceSync() outside a room.
+   - The code schedules location.reload() after 1600 ms. The user must reload
+     Lucy and run the same command again to check that the state remained
+     cleared; a successful sync call alone does not prove server acceptance.
+   - On synchronous failure, it attempts to restore the original settings
+     string, appearance snapshot and permanent marker from local state.
+
+7. Event-log-only operation:
+   - LC.clearDivineLog uses the same readOwnRecoveryData() and
+     STORAGE_KEY. It edits only saved.padlock.log, keeping unrelated
+     settings intact.
+   - Optional durations use positive integer s/m/h/d/w units. Entries inside
+     the requested look-back interval are removed; older, future-dated and
+     un-timestamped entries are kept.
+   - It saves a backup under lucyDivineLogClearBackup.<member>.<timestamp>,
+     compresses/verifies the modified data, writes the same ExtensionSettings
+     key, calls ServerPlayerExtensionSettingsSync(STORAGE_KEY), then reloads.
+
+Assumptions and known failure points at this baseline
+-----------------------------------------------------
+- The Divine reader hard-codes the legacy key "ULTIMATE_PADLOCK"; it does not
+  probe alternate settings keys or OnlineSettings.
+- It assumes the stored value is directly LZString-compressed Base64 JSON. It
+  has no pre-decompression transform or member-number-derived save codec.
+- It assumes saved.padlock is present and valid. A different top-level object
+  shape fails closed before mutation.
+- It writes only the single STORAGE_KEY. Any newer duplicated/recovery backup
+  locations would remain untouched unless explicitly handled.
+- The backup evidence stores the original raw value, so any future storage
+  codec must be decoded consistently when reading backup evidence too.
+- The feature requires LZString, BC inventory/sync globals and the current
+  logged-in Player object. Static tests do not emulate the live BC server.
+- Disabling Divine Padlock is essential: an active add-on may maintain private
+  in-memory state and restore externally edited data.
+- ServerPlayerExtensionSettingsSync, ServerAccountUpdate.QueueData and
+  appearance sync calls are submission attempts, not server acknowledgements.
+- If an item is not positively identified, recovery leaves it unchanged and
+  reports a skipped group rather than risking a vanilla/unrelated lock.
+- The legacy /free self command is intentionally destructive to the worn
+  inventory and is not equivalent to /divinepadlock free self.
+
+For subsequent updates
+----------------------
+Always inspect the actual Divine Padlock version before changing this module.
+Keep LucyCons self-only. Back up exact pre-edit values, preserve unrelated
+settings, update saved registries and all version-specific redundant copies,
+verify the serialized replacement by reading it back, rebuild dist, update
+README/docs/tests, and report static/mock/live test boundaries honestly.
