@@ -3,16 +3,25 @@
 ## HeartLock
 Scans the current player's runtime, extension and shared HeartLock stores. Clears discovered padlocks and recoveryDecisions entries. The body-part form resolves aliases against stored keys. It does not remove equipped items or guarantee removal of server-side restrictions. The original placement command remains.
 
-## Divine Padlock 1.26+ emergency recovery
-/divinepadlock free self is a self-only emergency recovery. It is deliberately two-stage because Divine Padlock keeps private runtime state and installs anti-cheat hooks while active.
+## Divine Padlock 1.28+ emergency recovery
+/divinepadlock free self is Lucy's self-only emergency recovery. It is deliberately two-stage because Divine Padlock keeps private runtime state and installs anti-cheat hooks while active. This command is implemented by Lucy's command router; it is not Divine Padlock's own slash command.
+
+### Version-specific storage
+
+- **Divine 1.28:** primary save is `Player.ExtensionSettings["ULTIMATE_PADLOCK"]`; its value is direct `LZString.compressToBase64(JSON.stringify(storage))` output.
+- **Divine 1.29:** primary save is `Player.ExtensionSettings["Vq7Ld"]`. `src/core/saveCodec.ts` applies the reversible `~`-prefixed alphabet shift seeded from `Player.MemberNumber` to the LZString Base64 text. Lucy mirrors this codec exactly and verifies decompression after writing.
+- **1.29 recovery backups:** `Vq7Lb` is stored in both `Player.ExtensionSettings` and `Player.OnlineSettings`. Divine also keeps a local copy under `localStorage["Vq7Lb" + Player.MemberNumber.toString(36)]`; the implementation reads the decimal local-key migration form `Vq7Lb<MemberNumber>` and legacy `ULTIMATE_PADLOCK_backup_<MemberNumber>` as well. Backup objects copy lock state to top-level fields such as `locks`, `synced`, `strict`, `strictSince`, `strictBy`, `strictPermanent` and `strictLockedBy`.
+- **Permanent strict marker:** unchanged at `Player.OnlineSharedSettings["UltimatePadlockStrict"] === "permanent"`.
+
+The 1.29 storage migration is why a 1.28-only reader fails: 1.29 moves the primary key from `ULTIMATE_PADLOCK` to `Vq7Ld` and wraps its Base64 string in the member-seeded transform. It is also important to update the redundant `Vq7Lb` backups: `src/core/saveBackup.ts` and `src/storage/index.ts` reapply valid backup lock state when loading. Clearing only `Vq7Ld` can therefore restore a lock from a stale backup copy.
 
 1. Disable the separate Divine Padlock userscript in Tampermonkey/Violentmonkey, or disable its FUSAM entry.
 2. Reload the Bondage Club tab so Divine Padlock's listeners and watchdogs are not running.
 3. Click the Lucy bookmarklet again, then run /divinepadlock free self.
-4. Lucy backs up the original compressed ULTIMATE_PADLOCK value, shared permanent-strict marker and a snapshot of the wearer's appearance to a unique localStorage.lucyDivineRecoveryBackup.* key.
-5. The recovery unlocks only positively identified Divine Padlock items on Player, removes their lock metadata, deletes their saved registry references and removes their group names from synced configurations.
+4. Lucy backs up the exact original primary-save string (including its detected key/encoding), shared permanent-strict marker and a snapshot of the wearer's appearance to a unique localStorage.lucyDivineRecoveryBackup.* key.
+5. The recovery unlocks only positively identified Divine Padlock items on Player, removes their lock metadata, deletes their saved registry references and removes their group names from synced configurations. On 1.29 it also removes the recovered group and synced-group references from every existing `Vq7Lb` or legacy backup copy in ExtensionSettings, OnlineSettings and localStorage, so Divine's backup-repair step cannot put the lock entry back.
 6. For every recovered group, Lucy appends Divine Padlock's recognised `released_invalid` removal event, with the wearer as the actor and the item's plain asset name as the detail, matching Divine Padlock's normal log presentation. Divine Padlock's keyholder-side missing-lock detector checks the wearer's log for a recognised removal event. Without it, the locker receives an unexplained-removal warning and may try to relock the wearer. Lucy retains earlier audit entries and follows Divine Padlock's 60-event retention rules. Only when no saved groups or marked Divine Padlock items remain does it clear the global strict-mode fields and UltimatePadlockStrict shared marker. Profiles and unrelated settings are preserved.
-7. It submits the extension-settings, shared-settings and appearance updates, then reloads. Click the Lucy bookmarklet again and run the same command a second time; the expected result is verified clean.
+7. It submits the detected primary extension-settings key, any changed extension/online backup copies, shared-settings and appearance updates, then reloads. Click the Lucy bookmarklet again and run the same command a second time; the expected result is verified clean.
 
 The command does not accept another player's member number or target object. It does not strip the restraint items themselves; it removes the identified Divine Padlock lock metadata so the wearer can manage those items afterwards. /free self remains a separate broad command that removes worn items.
 
@@ -34,7 +43,7 @@ This operation requires Divine Padlock to be disabled and the Bondage Club tab r
 
 Lucy uses the same millisecond epoch timestamps as Divine Padlock events. For a duration, it removes entries with timestamps between the cutoff (inclusive) and the current time (inclusive). Older entries, future-dated entries and entries without a valid numeric timestamp remain. Omitting the duration clears the whole event array.
 
-Before writing, Lucy stores the exact original compressed `ULTIMATE_PADLOCK` value under a unique `localStorage.lucyDivineLogClearBackup.*` key. It verifies the compressed replacement by decoding it and comparing the resulting log, writes only the log array, submits `ServerPlayerExtensionSettingsSync("ULTIMATE_PADLOCK")`, and reloads. If backup, validation, compression or the synchronous sync call fails, it stops and restores the original local value where applicable. Server acceptance still needs to be checked after reload; the static tests do not emulate the account server.
+Before writing, Lucy stores the exact original encoded save value under a unique `localStorage.lucyDivineLogClearBackup.*` key. It verifies the replacement by decoding it and comparing the resulting log, writes only the log array using the detected key and encoding, submits `ServerPlayerExtensionSettingsSync("Vq7Ld")` for Divine 1.29 or `ServerPlayerExtensionSettingsSync("ULTIMATE_PADLOCK")` for Divine 1.28, and reloads. The 1.29 event-log array is not part of `backupOf()`'s lock-state snapshot, so this log-only operation does not rewrite `Vq7Lb` lock backups. If backup, validation, compression or the synchronous sync call fails, it stops and restores the original local value where applicable. Server acceptance still needs to be checked after reload; the static tests do not emulate the account server.
 
 ## DOGS
 Validates compressed DOGS settings and backs up the exact original to localStorage.lucyDogsRecoveryBackup. Candidate groups come from deviousPadlock.itemGroups and DOGS-marked worn items. It only clears a worn item's vanilla lock attribution when identified by DOGS marker plus a known DOGS base lock, or matching saved item name plus DOGS base lock. It removes recovered references from itemGroups and synced, preserving profiles and unrelated settings.
@@ -45,4 +54,4 @@ It deliberately does not call InventoryUnlock or InventoryRemove: the inspected 
 Retains the original broad behaviour: scan restraint/item/locked groups, attempt InventoryUnlock, then call InventoryRemove for selected groups. It syncs appearance and updates the room character. Unlike lock-specific recovery, it removes worn items.
 
 ## Testing boundary
-Automated checks validate JavaScript syntax and key structure only. They do not emulate Bondage Club APIs, account sync, server validation, other addon hooks or reload. Record live testing separately.
+Automated checks now include mock recovery against the 1.29 `Vq7Ld`/`Vq7Lb` member-seeded format and the 1.28 `ULTIMATE_PADLOCK` direct Base64 format, including backup cleanup, synced group preservation and strict-marker removal. These mocks exercise Lucy's algorithm but do not emulate LZString's real implementation, Bondage Club APIs, account sync, server validation, other addon hooks or a real reload. Live testing in Bondage Club remains necessary.
