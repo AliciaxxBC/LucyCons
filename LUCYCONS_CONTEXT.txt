@@ -190,11 +190,14 @@ There are two distinct compatibility issues and they must not be conflated.
      assetExists using AssetGet(wearer.AssetFamily, group, padlock.item) and,
      when the removal event is not confirmed, marks the vanished lock as lost
      and calls autoRelock(memberNumber, lost).
+   Important historical detail: the keyholder autoRelock path already existed
+   in 1.28 src/features/padlock/keyholders.ts lines 166 and 223-246. The 1.29
+   regression is the narrower released_invalid acceptance predicate (and the
+   corresponding keyholder tracking changes), not the invention of autoRelock.
    Lucy leaves the restraint item worn. Its asset normally still exists, so
    the 1.29 keyholder client rejects Lucy's synthetic released_invalid event
-   and may automatically put the lock back. This is the current observed
-   incompatibility when Lucy's local save is cleared but a keyholder-side
-   Divine 1.29 client is monitoring the wearer.
+   and may automatically put the lock back. This source-level diagnosis matches
+   the reported failure; a live BC account was not available to reproduce it.
 
 This is not safely solvable by forging unlocked_key (that requires a valid
 keyholder action/receipt) or by pretending the item asset is absent. Lucy can
@@ -362,17 +365,21 @@ Safety and side effects:
 - Recovery backs up before editing, validates data, identifies groups, edits
   the wearer's item metadata and settings, queues primary/backup/shared/
   appearance updates, then reloads.
-- Event-log compatibility is version-sensitive. A 1.28 save keeps the
-  historical Lucy released_invalid event behavior. On a 1.29 "~"-encoded save,
-  a keyholder only accepts released_invalid when AssetGet says the item asset
-  no longer exists. Because Lucy normally leaves the worn item in place, it
-  must not claim that a synthetic event prevents the 1.29 keyholder from
-  marking the lock lost or auto-relocking it. Do not forge an unlocked_key
-  event or fake an asset lookup result.
-- 1.29 keyholder missing-lock flow is in Divine src/features/padlock/keyholders.ts:
-  checkMissing() calls findPossibleRemoval(); unconfirmed removals are marked
-  lost and passed to autoRelock(). This runs on the keyholder's client and
-  cannot be disabled by a local Lucy script on the wearer.
+- src/escapes/divine-padlock.js recoveryRemovalEventCanBeConfirmed()
+  mirrors the 1.29 condition: on a "~"-encoded save it writes a
+  released_invalid event only if AssetGet(Player.AssetFamily, group, itemName)
+  is false. If AssetGet is unavailable or throws, it fails closed and omits the
+  synthetic event. The recovery status warns when the 1.29 keyholder condition
+  cannot be established; local lock data is still cleared.
+- 1.28 Lucy behavior still appends the legacy event. Divine 1.28's predicate
+  in src/core/eventLog.ts line 119 accepted it only if the asset was absent or
+  when a Lovers/Owner base lock had lost the corresponding relationship.
+  1.29 at lines 118-122 accepts it only when !check.assetExists.
+- The keyholder missing-lock flow is in Divine
+  src/features/padlock/keyholders.ts: checkMissing() calls
+  findPossibleRemoval(); unconfirmed removals are marked lost and passed to
+  autoRelock(). This autoRelock path already existed in 1.28, and runs on the
+  keyholder's client; local Lucy cannot disable it.
 - Log-only clear reads/writes the same detected primary key and codec but
   edits only saved.padlock.log. Divine's 1.29 backupOf format contains lock
   and strict fields, not the event log, so log-only clear does not rewrite
@@ -397,13 +404,15 @@ Known assumptions, failure points and testing boundary
   Bondage Club session.
 - The tests use a reversible Base64 mock for the LZString API. They exercise
   Lucy's encoding transform, save structure, primary/backup writes, group
-  cleanup, synced-group preservation, strict cleanup and sync calls. They do
-  not verify the actual LZString library implementation bundled by BC.
-- npm run check is configured to run Node syntax checks and the static test
-  file. During this repository operation the generated bundle and full static
-  test source were evaluated in an isolated JavaScript harness; no real BC
-  account, server acknowledgement, other addon hook or automatic reload was
-  tested.
+  cleanup, synced-group preservation, strict cleanup and sync calls. New
+  1.29 regressions model the upstream event predicate: existing item asset
+  means no synthetic released_invalid, missing asset permits it; 1.28 retains
+  its legacy append behavior. These tests do not execute Divine's actual addon
+  code or verify the actual LZString implementation bundled by BC.
+- npm run check runs Node syntax checks and the static test file. The test
+  harness mocks the BC functions used by Lucy; it does not exercise a live
+  Bondage Club account, keyholder client, server acknowledgement, other addon
+  hooks or actual automatic reload.
 - A real post-reload run on the user's own BC account is still required. Keep
   Divine disabled on the wearer until the second Lucy run reports the local
   registry remains clear. This does not prevent a keyholder-side Divine 1.29
