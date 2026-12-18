@@ -160,24 +160,49 @@ relationship:
   (2026-12-18 03:32:26 UTC)
   This commit's direct parent is the 1.28.0 commit.
 
-Root cause of the Lucy failure
-------------------------------
-The old Lucy reader expected the 1.28 layout:
-- key: Player.ExtensionSettings["ULTIMATE_PADLOCK"]
-- value: direct LZString Base64 JSON
-- JSON includes saved.padlock.locks, saved.padlock.synced and saved.padlock.log.
+Audit result and root cause
+---------------------------
+There are two distinct compatibility issues and they must not be conflated.
 
-Divine 1.29 changed the current primary-save key and encoding:
-- key: Player.ExtensionSettings["Vq7Ld"]
-- value: "~" + member-number-seeded alphabet-shift(LZString Base64 JSON)
+1. The 1.28-to-1.29 storage migration:
+   - 1.28 primary: Player.ExtensionSettings["ULTIMATE_PADLOCK"], direct
+     LZString Base64 JSON.
+   - 1.29 primary: Player.ExtensionSettings["Vq7Ld"], whose value is "~"
+     plus a Player.MemberNumber-seeded alphabet transform of LZString Base64.
+   - 1.29 backup copies: Player.ExtensionSettings["Vq7Lb"] and
+     Player.OnlineSettings["Vq7Lb"], plus localStorage["Vq7Lb" +
+     Player.MemberNumber.toString(36)].
+   The original 1.28-only Lucy reader would miss the primary save after Divine
+   migrated it. However, the current main branch already contains a 1.29
+   storage implementation in src/escapes/divine-padlock.js: it reads Vq7Ld,
+   reverses the ~ transform, and edits the existing Vq7Lb copies. The generated
+   dist/lucys-console.js was checked and contains that implementation. Do not
+   diagnose the current failure as merely a missing Vq7Ld key.
 
-Consequently the old Lucy code looked only at ULTIMATE_PADLOCK. When Divine
-migrated and cleared its legacy key, Lucy found no primary save. Even if Lucy
-had looked up Vq7Ld, sending the prefixed data straight to
-LZString.decompressFromBase64 would have failed. A further 1.29 behavior
-matters for recovery correctness: Divine restores padlock state from redundant
-backup saves at startup, so editing only the primary save can allow the lock
-to be reintroduced.
+2. The remaining 1.29 keyholder-side release validation:
+   - Divine 1.28 src/core/eventLog.ts line 119 allowed a released_invalid
+     event when the asset was absent OR when a Lovers/Owner relationship
+     condition applied.
+   - Divine 1.29 src/core/eventLog.ts line 118 changes removalIsPossible to
+     a two-argument predicate; lines 121-122 now accept released_invalid
+     only when !check.assetExists.
+   - Divine 1.29 src/features/padlock/keyholders.ts lines 229-256 obtains
+     assetExists using AssetGet(wearer.AssetFamily, group, padlock.item) and,
+     when the removal event is not confirmed, marks the vanished lock as lost
+     and calls autoRelock(memberNumber, lost).
+   Lucy leaves the restraint item worn. Its asset normally still exists, so
+   the 1.29 keyholder client rejects Lucy's synthetic released_invalid event
+   and may automatically put the lock back. This is the current observed
+   incompatibility when Lucy's local save is cleared but a keyholder-side
+   Divine 1.29 client is monitoring the wearer.
+
+This is not safely solvable by forging unlocked_key (that requires a valid
+keyholder action/receipt) or by pretending the item asset is absent. Lucy can
+perform a self-only local recovery while the wearer's Divine addon is disabled,
+but cannot force another player's 1.29 client to accept that recovery. An
+authorized keyholder release, or stopping the keyholder-side monitoring, is
+needed if the released state must not be restored. Keep the local-save result
+and the remote/keyholder result clearly distinguished in UI and docs.
 
 Divine Padlock storage facts (read-only reference)
 --------------------------------------------------
@@ -337,9 +362,17 @@ Safety and side effects:
 - Recovery backs up before editing, validates data, identifies groups, edits
   the wearer's item metadata and settings, queues primary/backup/shared/
   appearance updates, then reloads.
-- Every recovered group gets a standard released_invalid event with the
-  wearer as by and plain item asset name as detail, preserving older log
-  records and Divine's 60-event retention behavior.
+- Event-log compatibility is version-sensitive. A 1.28 save keeps the
+  historical Lucy released_invalid event behavior. On a 1.29 "~"-encoded save,
+  a keyholder only accepts released_invalid when AssetGet says the item asset
+  no longer exists. Because Lucy normally leaves the worn item in place, it
+  must not claim that a synthetic event prevents the 1.29 keyholder from
+  marking the lock lost or auto-relocking it. Do not forge an unlocked_key
+  event or fake an asset lookup result.
+- 1.29 keyholder missing-lock flow is in Divine src/features/padlock/keyholders.ts:
+  checkMissing() calls findPossibleRemoval(); unconfirmed removals are marked
+  lost and passed to autoRelock(). This runs on the keyholder's client and
+  cannot be disabled by a local Lucy script on the wearer.
 - Log-only clear reads/writes the same detected primary key and codec but
   edits only saved.padlock.log. Divine's 1.29 backupOf format contains lock
   and strict fields, not the event log, so log-only clear does not rewrite
@@ -372,8 +405,10 @@ Known assumptions, failure points and testing boundary
   account, server acknowledgement, other addon hook or automatic reload was
   tested.
 - A real post-reload run on the user's own BC account is still required. Keep
-  Divine disabled until the second Lucy run reports the registry remains
-  clear. Do not describe a locally submitted sync as server-verified.
+  Divine disabled on the wearer until the second Lucy run reports the local
+  registry remains clear. This does not prevent a keyholder-side Divine 1.29
+  client from auto-relocking; that separate limitation must be disclosed.
+  Do not describe a locally submitted sync as server-verified.
 - If an item/registry entry is not positively identified, Lucy should skip it
   rather than risk changing an unrelated vanilla lock.
 - /free self remains a separate broad and destructive inventory operation.
